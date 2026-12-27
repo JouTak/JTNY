@@ -19,26 +19,17 @@ internal class SantaStore(private val directory: Path) {
     private val giftsFile = directory.resolve("gifts.yml")
 
     fun load(): SantaState {
-        val config = YamlConfiguration()
-        if (!Files.notExists(giftsFile)) {
-            config.load(giftsFile.toFile())
-            check(config.isConfigurationSection("gifts")) { "Некорректная очередь подарков в ${giftsFile.fileName}" }
-        }
+        if (Files.notExists(giftsFile)) return SantaState(running = false, tree = null, gifts = emptyMap())
 
-        val running = if (config.contains("running")) {
-            readRunning(config)
-        } else {
-            val legacyFile = directory.resolve("santa.yml")
-            !Files.notExists(legacyFile) && readRunning(YamlConfiguration().apply { load(legacyFile.toFile()) })
-        }
+        val config = YamlConfiguration().apply { load(giftsFile.toFile()) }
+        check(config.isBoolean("running")) { "Некорректное состояние Тайного Санты" }
         val tree = config.getConfigurationSection("tree")?.let(::readTree)
-        val gifts = config.getConfigurationSection("gifts")?.let { section ->
-            section.getKeys(false).associate { key ->
-                val id = UUID.fromString(key)
-                id to readGift(id, checkNotNull(section.getConfigurationSection(key)))
-            }
-        }.orEmpty()
-        return SantaState(running, tree, gifts)
+        val section = checkNotNull(config.getConfigurationSection("gifts")) { "Некорректная очередь подарков" }
+        val gifts = section.getKeys(false).associate { key ->
+            val id = UUID.fromString(key)
+            id to readGift(id, checkNotNull(section.getConfigurationSection(key)))
+        }
+        return SantaState(config.getBoolean("running"), tree, gifts)
     }
 
     fun save(state: SantaState) {
@@ -81,20 +72,13 @@ internal class SantaStore(private val directory: Path) {
         }
     }
 
-    private fun readRunning(config: YamlConfiguration): Boolean {
-        check(config.isBoolean("running")) { "Некорректное состояние Тайного Санты" }
-        return config.getBoolean("running")
-    }
-
     private fun readTree(section: ConfigurationSection): TreeRegion {
+        check(listOf("x", "y", "z", "max-x", "max-y", "max-z").all(section::isInt)) {
+            "Некорректные границы области ёлки"
+        }
         val world = UUID.fromString(checkNotNull(section.getString("world")))
         val first = TreeBlock(world, section.getInt("x"), section.getInt("y"), section.getInt("z"))
-        val second = TreeBlock(
-            world,
-            section.getInt("max-x", first.x),
-            section.getInt("max-y", first.y),
-            section.getInt("max-z", first.z),
-        )
+        val second = TreeBlock(world, section.getInt("max-x"), section.getInt("max-y"), section.getInt("max-z"))
         return TreeRegion(first, second)
     }
 
@@ -103,7 +87,7 @@ internal class SantaStore(private val directory: Path) {
         donor = UUID.fromString(checkNotNull(section.getString("donor"))),
         sentAt = Instant.parse(checkNotNull(section.getString("sent-at"))),
         bundle = checkNotNull(section.getString("bundle")),
-        status = section.getString("status")?.let(GiftStatus::valueOf) ?: GiftStatus.QUEUED,
+        status = GiftStatus.valueOf(checkNotNull(section.getString("status"))),
         recipient = section.getString("recipient")?.let(UUID::fromString),
         deliveredAt = section.getString("delivered-at")?.let(Instant::parse),
         returnReason = section.getString("return-reason")?.let(ReturnReason::valueOf),
