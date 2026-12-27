@@ -122,17 +122,25 @@ internal class SantaManager(
         val next = state.nextDeliveryAt
         if (next != null && now.isBefore(next)) return null
 
-        val deliveries = state.gifts.values.filter { it.status == GiftStatus.DELIVERED }.groupBy { it.recipient }
+        val received = state.gifts.values.filter { it.status == GiftStatus.DELIVERED }.groupBy { it.recipient }
+        val cutoff = now.minus(pairCooldown)
+        val recentPartners = mutableMapOf<UUID, MutableSet<UUID>>()
+        for (gift in state.gifts.values) {
+            val recipient = gift.recipient ?: continue
+            val handedAt = gift.deliveredAt ?: gift.transferAt ?: continue
+            if (!handedAt.isAfter(cutoff)) continue
+            recentPartners.getOrPut(gift.donor) { mutableSetOf() }.add(recipient)
+            recentPartners.getOrPut(recipient) { mutableSetOf() }.add(gift.donor)
+        }
         val reserved = pendingPlayers()
         val candidates = players.mapNotNull { player ->
             if (player.uniqueId in reserved) return@mapNotNull null
             val slot = freeSlot(player)
             if (slot < 0) return@mapNotNull null
-            val history = deliveries[player.uniqueId].orEmpty()
+            val history = received[player.uniqueId].orEmpty()
             val last = history.maxByOrNull { checkNotNull(it.deliveredAt) }
-            val cutoff = now.minus(pairCooldown)
-            val recent = history.filter { checkNotNull(it.deliveredAt).isAfter(cutoff) }.mapTo(mutableSetOf()) { it.donor }
-            val gifts = queued.filter { it.donor != player.uniqueId && it.donor != last?.donor && it.donor !in recent }
+            val recent = recentPartners[player.uniqueId].orEmpty()
+            val gifts = queued.filter { it.donor != player.uniqueId && it.donor !in recent }
             if (gifts.isEmpty()) null else Candidate(player, slot, gifts, history.size, last?.deliveredAt)
         }
         val recipientCooldown = delivery.recipientCooldown(candidates.size)
