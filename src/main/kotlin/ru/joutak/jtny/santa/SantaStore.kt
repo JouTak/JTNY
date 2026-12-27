@@ -50,6 +50,10 @@ internal class SantaStore(private val dataSource: DataSource) {
                         returned_at BIGINT,
                         transfer_at BIGINT,
                         block_reason VARCHAR(24),
+                        points BIGINT,
+                        common_points BIGINT NOT NULL DEFAULT 0,
+                        value_version INT,
+                        point_breakdown TEXT,
                         INDEX jtny_gifts_status_sent (status, sent_at),
                         INDEX jtny_gifts_recipient_delivered (recipient, delivered_at)
                     ) ENGINE=InnoDB
@@ -122,12 +126,14 @@ internal class SantaStore(private val dataSource: DataSource) {
             """
             INSERT INTO jtny_gifts
                 (id, donor, sent_at, bundle, status, recipient, delivered_at, recipient_eligible_at,
-                 return_reason, returned_at, transfer_at, block_reason)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 return_reason, returned_at, transfer_at, block_reason, points, common_points, value_version, point_breakdown)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE sent_at = VALUES(sent_at), status = VALUES(status), recipient = VALUES(recipient),
                 delivered_at = VALUES(delivered_at), recipient_eligible_at = VALUES(recipient_eligible_at),
                 return_reason = VALUES(return_reason), returned_at = VALUES(returned_at),
-                transfer_at = VALUES(transfer_at), block_reason = VALUES(block_reason)
+                transfer_at = VALUES(transfer_at), block_reason = VALUES(block_reason),
+                points = VALUES(points), common_points = VALUES(common_points),
+                value_version = VALUES(value_version), point_breakdown = VALUES(point_breakdown)
             """.trimIndent(),
         ).use { statement ->
             for (gift in gifts) {
@@ -143,6 +149,10 @@ internal class SantaStore(private val dataSource: DataSource) {
                 statement.setInstant(10, gift.returnedAt)
                 statement.setInstant(11, gift.transferAt)
                 statement.setString(12, gift.blockReason?.name)
+                statement.setObject(13, gift.points, Types.BIGINT)
+                statement.setLong(14, gift.commonPoints)
+                statement.setObject(15, gift.valueVersion, Types.INTEGER)
+                statement.setString(16, gift.pointBreakdown)
                 statement.addBatch()
             }
             statement.executeBatch()
@@ -162,6 +172,10 @@ internal class SantaStore(private val dataSource: DataSource) {
         returnedAt = row.getInstant("returned_at"),
         transferAt = row.getInstant("transfer_at"),
         blockReason = row.getString("block_reason")?.let(BlockReason::valueOf),
+        points = row.getLong("points").let { if (row.wasNull()) null else it },
+        commonPoints = row.getLong("common_points"),
+        valueVersion = row.getInt("value_version").let { if (row.wasNull()) null else it },
+        pointBreakdown = row.getString("point_breakdown"),
     )
 
     private fun PreparedStatement.setInstant(index: Int, value: Instant?) {

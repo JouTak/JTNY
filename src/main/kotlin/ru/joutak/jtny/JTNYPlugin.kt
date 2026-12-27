@@ -5,12 +5,14 @@ import com.zaxxer.hikari.HikariDataSource
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
+import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.plugin.java.JavaPlugin
 import ru.joutak.jtny.command.JTNYCommand
 import ru.joutak.jtny.listener.GiftAnvilListener
 import ru.joutak.jtny.listener.GiftDeliveryListener
 import ru.joutak.jtny.listener.GiftTreeListener
 import ru.joutak.jtny.santa.DeliverySettings
+import ru.joutak.jtny.santa.GiftValues
 import ru.joutak.jtny.santa.OnlineStatistics
 import ru.joutak.jtny.santa.SantaManager
 import ru.joutak.jtny.santa.SantaStore
@@ -22,6 +24,7 @@ class JTNYPlugin : JavaPlugin() {
 
     override fun onEnable() {
         saveDefaultConfig()
+        val values = loadValues()
         val settings = DeliverySettings(
             minSession = Duration.ofMinutes(config.getLong("delivery.min-session-minutes")),
             maxIdle = Duration.ofMinutes(config.getLong("delivery.max-idle-minutes")),
@@ -50,11 +53,12 @@ class JTNYPlugin : JavaPlugin() {
             Duration.ofHours(config.getLong("pair-cooldown-hours", 24)),
             Duration.ofHours(config.getLong("gift-lifetime-hours", 72)),
             settings,
+            values,
         )
         val tree = GiftTreeListener(santa, treeBlocks)
         val delivery = GiftDeliveryListener(santa, settings, online, logger)
         val command = JTNYCommand(santa, logger)
-        server.pluginManager.registerEvents(GiftAnvilListener(santa, logger), this)
+        server.pluginManager.registerEvents(GiftAnvilListener(santa, NamespacedKey(this, "score_preview"), logger), this)
         server.pluginManager.registerEvents(tree, this)
         server.pluginManager.registerEvents(delivery, this)
         server.scheduler.runTaskTimer(this, Runnable { delivery.tick(server.onlinePlayers) }, 1L, 600L)
@@ -67,6 +71,18 @@ class JTNYPlugin : JavaPlugin() {
 
     override fun onDisable() {
         database?.close()
+    }
+
+    private fun loadValues(): GiftValues {
+        val catalog = YamlConfiguration()
+        if (config.getBoolean("use-example-values")) {
+            checkNotNull(getResource("values.example.yml")).reader(Charsets.UTF_8).use { catalog.load(it) }
+        } else {
+            val file = dataFolder.resolve("values.yml")
+            require(file.isFile) { "Добавь values.yml в папку JTNY. Для тестов можно включить use-example-values в config.yml" }
+            catalog.load(file)
+        }
+        return GiftValues(catalog)
     }
 
     private fun openDatabase(): HikariDataSource {

@@ -16,6 +16,10 @@ internal data class Gift(
     val returnedAt: Instant? = null,
     val transferAt: Instant? = null,
     val blockReason: BlockReason? = null,
+    val points: Long? = null,
+    val commonPoints: Long = 0,
+    val valueVersion: Int? = null,
+    val pointBreakdown: String? = null,
 )
 
 internal enum class GiftStatus {

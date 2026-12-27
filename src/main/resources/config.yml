@@ -1,5 +1,6 @@
 pair-cooldown-hours: 24
 gift-lifetime-hours: 72
+use-example-values: false
 tree-blocks: []
 database:
   jdbcUrl: ''

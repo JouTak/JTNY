@@ -1,0 +1,18 @@
+version: 1
+common-cap: 99
+default:
+  cap: 70
+  half: 13
+families:
+  stationery:
+    cap: 45
+    half: 7
+    items:
+      PAPER: 1
+      BOOK: 3
+  feather:
+    cap: 777
+    half: 3
+    common: false
+    items:
+      FEATHER: 1

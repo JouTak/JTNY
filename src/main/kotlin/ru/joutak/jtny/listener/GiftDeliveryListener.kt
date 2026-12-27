@@ -84,9 +84,11 @@ internal class GiftDeliveryListener(
                 it.idleDuration <= settings.maxIdle
         }
         try {
-            santa.deliverNext(playing, Instant.now())?.sendMessage(
-                Component.text("Ты получил подарок от Тайного Санты!", NamedTextColor.GREEN),
-            )
+            santa.deliverNext(playing, Instant.now())?.let { gift ->
+                gift.recipient.sendMessage(Component.text("Тебе подарок от Тайного Санты!", NamedTextColor.GREEN))
+                val message = if (gift.points > 0) "Твой подарок дошёл! +${gift.points} к рейтингу." else "Твой подарок дошёл!"
+                Bukkit.getPlayer(gift.donor)?.sendMessage(Component.text(message, NamedTextColor.GREEN))
+            }
         } catch (exception: Exception) {
             logger.log(Level.SEVERE, "Не удалось завершить вручение подарка", exception)
         }

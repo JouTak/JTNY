@@ -11,12 +11,17 @@ import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
+internal data class GiftReservation(val id: UUID, val estimate: Long)
+internal data class GiftDelivery(val recipient: Player, val donor: UUID, val points: Long)
+internal data class GiftRank(val place: Int, val points: Long)
+
 internal class SantaManager(
     private val store: SantaStore,
     private val receiptKey: NamespacedKey,
     private val pairCooldown: Duration,
     private val giftLifetime: Duration,
     private val delivery: DeliverySettings,
+    private val values: GiftValues,
 ) {
     private data class Candidate(
         val player: Player,
@@ -34,6 +39,7 @@ internal class SantaManager(
 
     private var state = store.load()
     private var needsReload = false
+    private val valuedBundles = mutableMapOf<UUID, Map<String, Long>>()
 
     val running: Boolean
         get() = state.running
@@ -68,7 +74,19 @@ internal class SantaManager(
 
     fun isTree(block: Block): Boolean = state.tree?.contains(block) == true
 
-    fun prepareGift(player: Player, bundle: ItemStack): UUID {
+    fun estimateGift(donor: UUID, bundle: ItemStack): Long = estimate(donor, values.quantities(bundle))
+
+    fun rank(player: UUID): GiftRank? {
+        val scores = state.gifts.values.asSequence()
+            .filter { it.status == GiftStatus.DELIVERED }
+            .groupingBy { it.donor }
+            .fold(0L) { total, gift -> total + checkNotNull(gift.points) }
+        val points = scores[player] ?: 0L
+        if (points == 0L) return null
+        return GiftRank(1 + scores.values.count { it > points }, points)
+    }
+
+    fun prepareGift(player: Player, bundle: ItemStack): GiftReservation {
         refresh()
         check(running) { "Тайный Санта остановлен" }
         recoverTransfer(player)
@@ -80,8 +98,11 @@ internal class SantaManager(
             status = GiftStatus.ACCEPTING,
             transferAt = Instant.now(),
         )
+        val quantities = values.quantities(bundle)
+        val estimate = estimate(player.uniqueId, quantities)
         prepareTransfer(player, gift)
-        return gift.id
+        valuedBundles[gift.id] = quantities
+        return GiftReservation(gift.id, estimate)
     }
 
     fun completeGift(player: Player, giftId: UUID) {
@@ -90,7 +111,7 @@ internal class SantaManager(
         confirmTransfer(player, gift)
     }
 
-    fun deliverNext(players: Collection<Player>, now: Instant): Player? {
+    fun deliverNext(players: Collection<Player>, now: Instant): GiftDelivery? {
         refresh()
         val queued = state.gifts.values.filter { it.status == GiftStatus.QUEUED && returnReason(it, now) == null }
         if (!running || players.isEmpty() || queued.isEmpty()) {
@@ -136,7 +157,7 @@ internal class SantaManager(
         val gift = candidate.gifts.random()
         val remaining = eligible.asSequence().flatMap { it.gifts.asSequence() }.map { it.id }.toSet().size - 1
         val nextDelivery = now.plus(delivery.gap(remaining))
-        handOver(
+        val completed = handOver(
             candidate.player,
             candidate.slot,
             gift.copy(
@@ -146,7 +167,7 @@ internal class SantaManager(
             ),
             nextDelivery,
         )
-        return candidate.player
+        return GiftDelivery(candidate.player, completed.donor, checkNotNull(completed.points))
     }
 
     fun expireWaiting(now: Instant = Instant.now()) {
@@ -206,9 +227,12 @@ internal class SantaManager(
         }
     }
 
-    private fun handOver(player: Player, slot: Int, gift: Gift, nextDeliveryAt: Instant? = state.nextDeliveryAt) {
+    private fun handOver(player: Player, slot: Int, gift: Gift, nextDeliveryAt: Instant? = state.nextDeliveryAt): Gift {
         val bundle = try {
-            ItemStack.deserializeBytes(gift.bundle).also { check(!it.isEmpty) }
+            ItemStack.deserializeBytes(gift.bundle).also {
+                check(!it.isEmpty)
+                if (gift.status == GiftStatus.DELIVERING) valuedBundles.getOrPut(gift.id) { values.quantities(it) }
+            }
         } catch (exception: Exception) {
             saveGift(gift.copy(
                 status = GiftStatus.BLOCKED,
@@ -223,7 +247,7 @@ internal class SantaManager(
         prepareTransfer(player, transfer, nextDeliveryAt)
         check(player.isOnline && !player.isDead && player.inventory.getItem(slot)?.isEmpty != false)
         player.inventory.setItem(slot, bundle)
-        confirmTransfer(player, transfer)
+        return confirmTransfer(player, transfer)
     }
 
     private fun prepareTransfer(player: Player, transfer: Gift, nextDeliveryAt: Instant? = state.nextDeliveryAt) {
@@ -233,12 +257,13 @@ internal class SantaManager(
         saveGift(transfer, nextDeliveryAt)
     }
 
-    private fun confirmTransfer(player: Player, transfer: Gift) {
+    private fun confirmTransfer(player: Player, transfer: Gift): Gift {
         val receipt = player.persistentDataContainer
         receipt.set(receiptKey, PersistentDataType.STRING, receiptValue(transfer, Receipt.GIVEN))
         player.saveData()
-        finishTransfer(transfer)
+        val completed = finishTransfer(transfer)
         receipt.remove(receiptKey)
+        return completed
     }
 
     private fun recoverTransfer(player: Player) {
@@ -292,7 +317,7 @@ internal class SantaManager(
         ))
     }
 
-    private fun finishTransfer(gift: Gift) {
+    private fun finishTransfer(gift: Gift): Gift {
         val time = checkNotNull(gift.transferAt)
         val completed = when (gift.status) {
             GiftStatus.ACCEPTING -> {
@@ -300,12 +325,52 @@ internal class SantaManager(
                 val status = if (reason == null) GiftStatus.QUEUED else GiftStatus.RETURN_PENDING
                 gift.copy(status = status, sentAt = time, returnReason = reason)
             }
-            GiftStatus.DELIVERING -> gift.copy(status = GiftStatus.DELIVERED, deliveredAt = time, returnReason = null)
+            GiftStatus.DELIVERING -> {
+                val delivered = deliveredBy(gift.donor)
+                val score = values.score(totals(delivered), quantities(gift), delivered.sumOf { it.commonPoints })
+                gift.copy(
+                    status = GiftStatus.DELIVERED,
+                    deliveredAt = time,
+                    returnReason = null,
+                    points = score.points,
+                    commonPoints = score.commonPoints,
+                    valueVersion = values.version,
+                    pointBreakdown = score.breakdown(),
+                )
+            }
             GiftStatus.RETURNING -> gift.copy(status = GiftStatus.RETURNED, returnedAt = time)
             else -> error("Подарок ${gift.id} не участвует в передаче")
         }
-        saveGift(completed.copy(transferAt = null))
+        val settled = completed.copy(transferAt = null)
+        saveGift(settled)
+        return settled
     }
+
+    private fun estimate(donor: UUID, offered: Map<String, Long>): Long {
+        val delivered = deliveredBy(donor)
+        val before = totals(delivered)
+        val used = delivered.sumOf { it.commonPoints }
+        val waiting = totals(state.gifts.values.filter {
+            it.donor == donor && (it.status == GiftStatus.QUEUED || it.status == GiftStatus.DELIVERING)
+        })
+        val reserved = values.score(before, waiting, used)
+        waiting.forEach { (family, units) -> before.merge(family, units) { current, added -> Math.addExact(current, added) } }
+        return values.score(before, offered, used + reserved.commonPoints).points
+    }
+
+    private fun deliveredBy(donor: UUID): List<Gift> =
+        state.gifts.values.filter { it.donor == donor && it.status == GiftStatus.DELIVERED }
+
+    private fun totals(gifts: Collection<Gift>): MutableMap<String, Long> {
+        val totals = mutableMapOf<String, Long>()
+        for (gift in gifts) {
+            quantities(gift).forEach { (family, units) -> totals.merge(family, units) { current, added -> Math.addExact(current, added) } }
+        }
+        return totals
+    }
+
+    private fun quantities(gift: Gift): Map<String, Long> =
+        valuedBundles.getOrPut(gift.id) { values.quantities(ItemStack.deserializeBytes(gift.bundle)) }
 
     private fun saveGift(gift: Gift, nextDeliveryAt: Instant? = state.nextDeliveryAt) {
         save(state.copy(gifts = state.gifts + (gift.id to gift), nextDeliveryAt = nextDeliveryAt))
