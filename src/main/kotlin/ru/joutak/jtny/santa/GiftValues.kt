@@ -1,7 +1,9 @@
 package ru.joutak.jtny.santa
 
+import io.papermc.paper.datacomponent.DataComponentTypes
 import io.papermc.paper.registry.RegistryAccess
 import io.papermc.paper.registry.RegistryKey
+import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.configuration.ConfigurationSection
@@ -13,6 +15,9 @@ import org.bukkit.inventory.meta.PotionMeta
 import org.bukkit.potion.PotionType
 import java.math.BigInteger
 import java.util.ArrayDeque
+import java.util.UUID
+
+private const val HEAD_OWNER_PREFIX = "head-owner/"
 
 internal data class FamilyScore(val family: String, val units: Long, val points: Long)
 
@@ -42,10 +47,14 @@ internal class GiftValues(config: ConfigurationSection) {
     private val bulkDivisor = config.getLong("bulk.divisor", 1).also {
         require(it > 0) { "Некорректный делитель массового лута" }
     }
+    private val headOwnerPoints = config.getLong("player-heads.points-per-owner").also {
+        require(it >= 0) { "Некорректная оценка головы игрока" }
+    }
+    private val knownHeadOwners = mutableSetOf<UUID>()
     private val fallback = curve(checkNotNull(config.getConfigurationSection("default")))
     private val families = checkNotNull(config.getConfigurationSection("families"))
     private val curves = families.getKeys(false).associateWith { key ->
-        require(!key.startsWith("item/")) { "Зарезервированный префикс семейства: $key" }
+        require(!key.startsWith("item/") && !key.startsWith(HEAD_OWNER_PREFIX)) { "Зарезервированный префикс семейства: $key" }
         curve(checkNotNull(families.getConfigurationSection(key)))
     }
     private val items = buildMap {
@@ -109,6 +118,11 @@ internal class GiftValues(config: ConfigurationSection) {
                 pending.addAll(meta.items)
                 continue
             }
+            val owner = headOwner(item)
+            if (owner != null) {
+                quantities["$HEAD_OWNER_PREFIX$owner"] = 1L
+                continue
+            }
 
             val enchants = when {
                 meta is EnchantmentStorageMeta -> meta.storedEnchants
@@ -148,16 +162,32 @@ internal class GiftValues(config: ConfigurationSection) {
         return quantities
     }
 
+    private fun headOwner(item: ItemStack): UUID? {
+        if (headOwnerPoints == 0L || item.type != Material.PLAYER_HEAD) return null
+        val profile = item.getData(DataComponentTypes.PROFILE) ?: return null
+        if (profile.dynamic()) return null
+        val owner = profile.uuid() ?: return null
+        if (owner !in knownHeadOwners) {
+            val player = Bukkit.getOfflinePlayer(owner)
+            if (!player.isOnline && !player.hasPlayedBefore()) return null
+            knownHeadOwners.add(owner)
+        }
+        return owner
+    }
+
     fun score(before: Map<String, Long>, offered: Map<String, Long>, commonUsed: Long): GiftScore {
         val commonBudget = (commonCap - commonUsed).coerceAtLeast(0)
         var commonLeft = commonBudget
         var bulkBefore = before.entries.fold(0L) { total, (family, units) ->
             val curve = curves[family] ?: fallback
-            if (curve.bulk) Math.addExact(total, curve.total(units)) else total
+            if (curve.bulk && !family.startsWith(HEAD_OWNER_PREFIX)) Math.addExact(total, curve.total(units)) else total
         }
         val parts = offered.toSortedMap().map { (family, units) ->
-            val curve = curves[family] ?: fallback
             val previous = before[family] ?: 0L
+            if (family.startsWith(HEAD_OWNER_PREFIX)) {
+                return@map FamilyScore(family, units, if (previous == 0L) headOwnerPoints else 0L)
+            }
+            val curve = curves[family] ?: fallback
             val increase = curve.total(Math.addExact(previous, units)) - curve.total(previous)
             val adjusted = if (curve.bulk) {
                 val bulkAfter = Math.addExact(bulkBefore, increase)

@@ -1,5 +1,7 @@
 version: 1
 common-cap: 99
+player-heads:
+  points-per-owner: 7
 bulk:
   full-points: 11
   divisor: 4
