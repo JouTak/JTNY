@@ -1,0 +1,19 @@
+package ru.joutak.jtny.santa
+
+import java.time.Duration
+
+internal data class DeliverySettings(
+    val minSession: Duration,
+    val maxIdle: Duration,
+    val minGap: Duration,
+    val maxGap: Duration,
+    val spread: Duration,
+) {
+    init {
+        require(minSession > Duration.ZERO && maxIdle > Duration.ZERO) { "Время сессии и предел AFK должны быть положительными" }
+        require(minGap > Duration.ZERO && maxGap >= minGap && spread >= maxGap) { "Некорректные интервалы выдачи подарков" }
+    }
+
+    fun gap(eligibleGifts: Int): Duration =
+        spread.dividedBy(eligibleGifts.coerceAtLeast(1).toLong()).coerceIn(minGap, maxGap)
+}

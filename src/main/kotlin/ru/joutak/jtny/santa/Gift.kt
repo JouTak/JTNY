@@ -13,6 +13,8 @@ internal data class Gift(
     val deliveredAt: Instant? = null,
     val returnReason: ReturnReason? = null,
     val returnedAt: Instant? = null,
+    val transferAt: Instant? = null,
+    val blockReason: BlockReason? = null,
 )
 
 internal enum class GiftStatus {
@@ -22,9 +24,15 @@ internal enum class GiftStatus {
     RETURN_PENDING,
     RETURNING,
     RETURNED,
+    BLOCKED,
 }
 
 internal enum class ReturnReason {
     EXPIRED,
     EVENT_STOPPED,
+}
+
+internal enum class BlockReason {
+    INVALID_BUNDLE,
+    MISSING_RECEIPT,
 }

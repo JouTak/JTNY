@@ -4,8 +4,6 @@ import org.bukkit.configuration.ConfigurationSection
 import org.bukkit.configuration.file.YamlConfiguration
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.time.Instant
 import java.util.UUID
 
@@ -13,6 +11,7 @@ internal data class SantaState(
     val running: Boolean,
     val tree: TreeRegion?,
     val gifts: Map<UUID, Gift>,
+    val nextDeliveryAt: Instant? = null,
 )
 
 internal class SantaStore(private val directory: Path) {
@@ -29,12 +28,14 @@ internal class SantaStore(private val directory: Path) {
             val id = UUID.fromString(key)
             id to readGift(id, checkNotNull(section.getConfigurationSection(key)))
         }
-        return SantaState(config.getBoolean("running"), tree, gifts)
+        val nextDeliveryAt = config.getString("next-delivery-at")?.let(Instant::parse)
+        return SantaState(config.getBoolean("running"), tree, gifts, nextDeliveryAt)
     }
 
     fun save(state: SantaState) {
         val config = YamlConfiguration()
         config.set("running", state.running)
+        config.set("next-delivery-at", state.nextDeliveryAt?.toString())
         state.tree?.let {
             config.createSection(
                 "tree",
@@ -60,16 +61,11 @@ internal class SantaStore(private val directory: Path) {
             section.set("delivered-at", gift.deliveredAt?.toString())
             section.set("return-reason", gift.returnReason?.name)
             section.set("returned-at", gift.returnedAt?.toString())
+            section.set("transfer-at", gift.transferAt?.toString())
+            section.set("block-reason", gift.blockReason?.name)
         }
 
-        Files.createDirectories(directory)
-        val temporaryFile = Files.createTempFile(directory, "santa-", ".tmp")
-        try {
-            config.save(temporaryFile.toFile())
-            Files.move(temporaryFile, giftsFile, ATOMIC_MOVE, REPLACE_EXISTING)
-        } finally {
-            Files.deleteIfExists(temporaryFile)
-        }
+        config.saveAtomically(giftsFile)
     }
 
     private fun readTree(section: ConfigurationSection): TreeRegion {
@@ -92,5 +88,7 @@ internal class SantaStore(private val directory: Path) {
         deliveredAt = section.getString("delivered-at")?.let(Instant::parse),
         returnReason = section.getString("return-reason")?.let(ReturnReason::valueOf),
         returnedAt = section.getString("returned-at")?.let(Instant::parse),
+        transferAt = section.getString("transfer-at")?.let(Instant::parse),
+        blockReason = section.getString("block-reason")?.let(BlockReason::valueOf),
     )
 }

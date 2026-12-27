@@ -59,6 +59,7 @@ internal class GiftAnvilListener(private val santa: SantaManager, private val lo
         inventory.firstItem = null
         inventory.result = null
         if (!creative && cost > 0) player.giveExpLevels(-cost)
+        player.saveData()
         player.sendMessage(Component.text("Подарок запечатан и добавлен в очередь.", NamedTextColor.GREEN))
     }
 }

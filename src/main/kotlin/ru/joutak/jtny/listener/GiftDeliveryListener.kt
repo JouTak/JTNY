@@ -1,0 +1,107 @@
+package ru.joutak.jtny.listener
+
+import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.format.NamedTextColor
+import org.bukkit.Bukkit
+import org.bukkit.GameMode
+import org.bukkit.entity.Player
+import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
+import org.bukkit.event.Listener
+import org.bukkit.event.player.PlayerJoinEvent
+import org.bukkit.event.player.PlayerQuitEvent
+import ru.joutak.jtny.santa.DeliverySettings
+import ru.joutak.jtny.santa.OnlineStatistics
+import ru.joutak.jtny.santa.SantaManager
+import java.time.Instant
+import java.util.UUID
+import java.util.logging.Level
+import java.util.logging.Logger
+
+internal class GiftDeliveryListener(
+    private val santa: SantaManager,
+    private val settings: DeliverySettings,
+    private val online: OnlineStatistics,
+    private val logger: Logger,
+) : Listener {
+    private val joined = mutableMapOf<UUID, Instant>()
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onJoin(event: PlayerJoinEvent) {
+        val now = Instant.now()
+        val player = event.player
+        joined[player.uniqueId] = now
+        if (santa.running) {
+            try {
+                online.recordJoin(now, player.uniqueId, Bukkit.getOnlinePlayers().size)
+            } catch (exception: Exception) {
+                logger.log(Level.WARNING, "Не удалось записать вход игрока для статистики", exception)
+            }
+        }
+        expireWaiting(now)
+        returnGifts(player)
+    }
+
+    @EventHandler
+    fun onQuit(event: PlayerQuitEvent) {
+        joined.remove(event.player.uniqueId)
+    }
+
+    fun tick(players: Collection<Player>) {
+        val now = Instant.now()
+        val onlineIds = players.mapTo(mutableSetOf()) { it.uniqueId }
+        joined.keys.retainAll(onlineIds)
+        for (id in onlineIds) joined.putIfAbsent(id, now)
+
+        if (santa.running) {
+            try {
+                online.sample(now, onlineIds)
+            } catch (exception: Exception) {
+                logger.log(Level.WARNING, "Не удалось сохранить статистику онлайна", exception)
+            }
+        }
+
+        for (id in santa.pendingPlayers() - onlineIds) {
+            try {
+                santa.recoverOfflineTransfer(Bukkit.getOfflinePlayer(id))
+            } catch (exception: Exception) {
+                logger.log(Level.WARNING, "Не удалось сверить передачу подарка игроку $id", exception)
+            }
+        }
+
+        val queueUpdated = expireWaiting(now)
+        players.forEach(::returnGifts)
+        if (!queueUpdated) return
+
+        val playing = players.filter {
+            it.isOnline && !it.isDead &&
+                (it.gameMode == GameMode.SURVIVAL || it.gameMode == GameMode.ADVENTURE) &&
+                !now.isBefore(joined.getValue(it.uniqueId).plus(settings.minSession)) &&
+                it.idleDuration <= settings.maxIdle
+        }
+        try {
+            santa.deliverNext(playing, Instant.now())?.sendMessage(
+                Component.text("Ты получил подарок от Тайного Санты!", NamedTextColor.GREEN),
+            )
+        } catch (exception: Exception) {
+            logger.log(Level.SEVERE, "Не удалось завершить вручение подарка", exception)
+        }
+    }
+
+    private fun expireWaiting(now: Instant): Boolean = try {
+        santa.expireWaiting(now)
+        true
+    } catch (exception: Exception) {
+        logger.log(Level.SEVERE, "Не удалось обновить очередь возвратов", exception)
+        false
+    }
+
+    private fun returnGifts(player: Player) {
+        try {
+            val count = santa.returnGifts(player)
+            if (count > 0) player.sendMessage(Component.text("Возвращено подарков от Тайного Санты: $count."))
+        } catch (exception: Exception) {
+            logger.log(Level.SEVERE, "Не удалось вернуть подарки игроку ${player.name}", exception)
+        }
+    }
+}
