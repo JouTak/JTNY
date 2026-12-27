@@ -41,6 +41,7 @@ tasks.jar {
 }
 
 tasks.processResources {
+    exclude("**/values.yml")
     val commitHash = project.findProperty("commitHash") as String?
     val website = if (commitHash.isNullOrBlank()) repo else "$repo/tree/$commitHash"
     val props = mapOf(
