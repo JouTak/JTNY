@@ -3,6 +3,7 @@ package ru.joutak.jtny.listener
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.format.NamedTextColor
 import org.bukkit.GameMode
+import org.bukkit.Material
 import org.bukkit.entity.Player
 import org.bukkit.event.Event
 import org.bukkit.event.EventHandler
@@ -17,12 +18,16 @@ import ru.joutak.jtny.santa.SantaManager
 import java.util.logging.Level
 import java.util.logging.Logger
 
-internal class GiftTreeListener(private val santa: SantaManager, private val logger: Logger) : Listener {
+internal class GiftTreeListener(
+    private val santa: SantaManager,
+    private val logger: Logger,
+    private val treeBlocks: Set<Material>,
+) : Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     fun onTreeClick(event: PlayerInteractEvent) {
         if (event.action != Action.RIGHT_CLICK_BLOCK || event.player.gameMode == GameMode.SPECTATOR || event.player.isDead) return
         val block = event.clickedBlock ?: return
-        if (!santa.isTree(block)) return
+        if (!santa.isTree(block) || (treeBlocks.isNotEmpty() && block.type !in treeBlocks)) return
 
         event.setUseInteractedBlock(Event.Result.DENY)
         event.setUseItemInHand(Event.Result.DENY)

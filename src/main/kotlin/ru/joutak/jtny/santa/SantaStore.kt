@@ -1,6 +1,5 @@
 package ru.joutak.jtny.santa
 
-import org.bukkit.block.Block
 import org.bukkit.configuration.ConfigurationSection
 import org.bukkit.configuration.file.YamlConfiguration
 import java.nio.file.Files
@@ -10,13 +9,9 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.time.Instant
 import java.util.UUID
 
-internal data class TreeBlock(val world: UUID, val x: Int, val y: Int, val z: Int) {
-    constructor(block: Block) : this(block.world.uid, block.x, block.y, block.z)
-}
-
 internal data class SantaState(
     val running: Boolean,
-    val tree: TreeBlock?,
+    val tree: TreeRegion?,
     val gifts: Map<UUID, Gift>,
 )
 
@@ -36,9 +31,7 @@ internal class SantaStore(private val directory: Path) {
             val legacyFile = directory.resolve("santa.yml")
             !Files.notExists(legacyFile) && readRunning(YamlConfiguration().apply { load(legacyFile.toFile()) })
         }
-        val tree = config.getConfigurationSection("tree")?.let {
-            TreeBlock(UUID.fromString(checkNotNull(it.getString("world"))), it.getInt("x"), it.getInt("y"), it.getInt("z"))
-        }
+        val tree = config.getConfigurationSection("tree")?.let(::readTree)
         val gifts = config.getConfigurationSection("gifts")?.let { section ->
             section.getKeys(false).associate { key ->
                 val id = UUID.fromString(key)
@@ -52,7 +45,18 @@ internal class SantaStore(private val directory: Path) {
         val config = YamlConfiguration()
         config.set("running", state.running)
         state.tree?.let {
-            config.createSection("tree", mapOf("world" to it.world.toString(), "x" to it.x, "y" to it.y, "z" to it.z))
+            config.createSection(
+                "tree",
+                mapOf(
+                    "world" to it.world.toString(),
+                    "x" to it.x.first,
+                    "y" to it.y.first,
+                    "z" to it.z.first,
+                    "max-x" to it.x.last,
+                    "max-y" to it.y.last,
+                    "max-z" to it.z.last,
+                ),
+            )
         }
         val gifts = config.createSection("gifts")
         for (gift in state.gifts.values) {
@@ -80,6 +84,18 @@ internal class SantaStore(private val directory: Path) {
     private fun readRunning(config: YamlConfiguration): Boolean {
         check(config.isBoolean("running")) { "Некорректное состояние Тайного Санты" }
         return config.getBoolean("running")
+    }
+
+    private fun readTree(section: ConfigurationSection): TreeRegion {
+        val world = UUID.fromString(checkNotNull(section.getString("world")))
+        val first = TreeBlock(world, section.getInt("x"), section.getInt("y"), section.getInt("z"))
+        val second = TreeBlock(
+            world,
+            section.getInt("max-x", first.x),
+            section.getInt("max-y", first.y),
+            section.getInt("max-z", first.z),
+        )
+        return TreeRegion(first, second)
     }
 
     private fun readGift(id: UUID, section: ConfigurationSection): Gift = Gift(

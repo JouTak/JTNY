@@ -9,37 +9,69 @@ import net.kyori.adventure.text.format.NamedTextColor
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import ru.joutak.jtny.santa.SantaManager
+import ru.joutak.jtny.santa.TreeBlock
 import java.io.IOException
+import java.util.UUID
 import java.util.logging.Level
 import java.util.logging.Logger
 
-internal object JTNYCommand {
-    fun create(santa: SantaManager, logger: Logger): LiteralCommandNode<CommandSourceStack> =
+internal class JTNYCommand(private val santa: SantaManager, private val logger: Logger) {
+    private enum class TreeSelection { SINGLE, FIRST, SECOND }
+
+    private val firstCorners = mutableMapOf<UUID, TreeBlock>()
+
+    fun create(): LiteralCommandNode<CommandSourceStack> =
         Commands.literal("jtny")
             .requires { it.sender.hasPermission("joutak.newyear.admin") }
-            .then(Commands.literal("start").executes { update(it.source.sender, santa, logger, true) })
-            .then(Commands.literal("stop").executes { update(it.source.sender, santa, logger, false) })
-            .then(Commands.literal("settree").executes { setTree(it.source.sender, santa, logger) })
+            .then(Commands.literal("start").executes { update(it.source.sender, true) })
+            .then(Commands.literal("stop").executes { update(it.source.sender, false) })
+            .then(
+                Commands.literal("settree")
+                    .executes { setTree(it.source.sender, TreeSelection.SINGLE) }
+                    .then(Commands.literal("pos1").executes { setTree(it.source.sender, TreeSelection.FIRST) })
+                    .then(Commands.literal("pos2").executes { setTree(it.source.sender, TreeSelection.SECOND) }),
+            )
             .build()
 
-    private fun setTree(sender: CommandSender, santa: SantaManager, logger: Logger): Int {
-        val block = (sender as? Player)?.getTargetBlockExact(6)
-        if (block == null) {
+    private fun setTree(sender: CommandSender, selection: TreeSelection): Int {
+        val player = sender as? Player
+        val block = player?.getTargetBlockExact(6)
+        if (player == null || block == null) {
             sender.sendMessage(Component.text("Посмотри на блок ёлки с расстояния до шести блоков.", NamedTextColor.RED))
             return 0
         }
-        try {
-            santa.setTree(block)
-        } catch (exception: IOException) {
-            logger.log(Level.SEVERE, "Не удалось сохранить блок ёлки", exception)
-            sender.sendMessage(Component.text("Не удалось сохранить блок ёлки.", NamedTextColor.RED))
+
+        val point = TreeBlock(block)
+        if (selection == TreeSelection.FIRST) {
+            firstCorners[player.uniqueId] = point
+            sender.sendMessage(Component.text("Первый угол отмечен. Выбери противоположный командой /jtny settree pos2."))
+            return SINGLE_SUCCESS
+        }
+
+        val first = if (selection == TreeSelection.SECOND) firstCorners[player.uniqueId] else point
+        if (first == null) {
+            sender.sendMessage(Component.text("Сначала отметь первый угол командой /jtny settree pos1.", NamedTextColor.RED))
             return 0
         }
-        sender.sendMessage(Component.text("Блок ёлки сохранён: ${block.x}, ${block.y}, ${block.z}."))
+        if (first.world != point.world) {
+            sender.sendMessage(Component.text("Оба угла ёлки должны быть в одном мире.", NamedTextColor.RED))
+            return 0
+        }
+
+        try {
+            santa.setTree(first, point)
+        } catch (exception: IOException) {
+            logger.log(Level.SEVERE, "Не удалось сохранить область ёлки", exception)
+            sender.sendMessage(Component.text("Не удалось сохранить область ёлки.", NamedTextColor.RED))
+            return 0
+        }
+
+        firstCorners.remove(player.uniqueId)
+        sender.sendMessage(Component.text("Область ёлки сохранена."))
         return SINGLE_SUCCESS
     }
 
-    private fun update(sender: CommandSender, santa: SantaManager, logger: Logger, running: Boolean): Int {
+    private fun update(sender: CommandSender, running: Boolean): Int {
         val changed = try {
             santa.updateRunning(running)
         } catch (exception: IOException) {

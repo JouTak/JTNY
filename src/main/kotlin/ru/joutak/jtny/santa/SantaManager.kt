@@ -49,11 +49,11 @@ internal class SantaManager(
         return true
     }
 
-    fun setTree(block: Block) {
-        save(state.copy(tree = TreeBlock(block)))
+    fun setTree(first: TreeBlock, second: TreeBlock) {
+        save(state.copy(tree = TreeRegion(first, second)))
     }
 
-    fun isTree(block: Block): Boolean = state.tree == TreeBlock(block)
+    fun isTree(block: Block): Boolean = state.tree?.contains(block) == true
 
     fun enqueueGift(donor: UUID, bundle: ItemStack) {
         check(running) { "Тайный Санта остановлен" }
