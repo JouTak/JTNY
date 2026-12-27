@@ -1,9 +1,26 @@
 # JTNY
-JouTak New Year plugin for JouTak <ins>(joutak.ru-mc.ru)</ins>
 
-## Building JAR
+Тайный Санта для JouTak SMP на Paper 26.3.
 
-1. Add a project from repo into Intellij IDEA
-2. Use "Run" button on the top right to build jar\
-`[snapshot]` builds go to `plugins/` folder of test server \
-`[release]` builds go to `build/` folder of the project
+## Как играть
+
+Положи подарок в мешочек, переименуй его на наковальне и нажми на результат. В подсказке будут примерные очки за подарок.
+
+Подарки вручаются онлайн-игрокам из очереди с паузами и кулдаунами. Даритель получает очки при вручении. По истечении срока подарок возвращается. ПКМ по ёлке показывает личное место и очки.
+
+## Запуск на dev
+
+1. Положи `JTNY.jar` в `plugins`, а `config/values.yml` из репозитория — в `plugins/JTNY/`.
+2. Заполни `database.jdbcUrl`, `database.username` и `database.password` в `plugins/JTNY/config.yml`. За основу можно взять `src/main/resources/config.yml`. Плагин сам создаст таблицы в MariaDB.
+3. Посмотри по очереди на противоположные углы ёлки и выполни `/jtny settree pos1` и `/jtny settree pos2`. Для одного блока есть `/jtny settree`. Если нужны только определённые блоки области, перечисли их в `tree-blocks`.
+4. Запусти ивент командой `/jtny start`. Команда `/jtny stop` завершает ивент и ставит невручённые подарки на возврат.
+
+Для команд нужно право `joutak.newyear.admin`.
+
+## Визуал
+
+Отправка в `GiftAnvilListener`, вручение в `GiftDeliveryListener`, клик по ёлке в `GiftTreeListener`. Сейчас они показывают текстовые сообщения.
+
+## Сборка
+
+JDK 25 и `./gradlew build` (`gradlew.bat build` на Windows). Готовый JAR будет в `build/libs/JTNY.jar`. В IDEA `JTNY [snapshot]` может сразу положить его в `plugins` сервера из `SERVER_PATH`.

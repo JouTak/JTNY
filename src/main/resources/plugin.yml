@@ -1,12 +1,14 @@
-name: JTNY
-version: '$version'
-main: com.joutak.jtny.JouTakNewYear
-api-version: '1.20'
-commands:
-  skates:
-    description: Hello
-  shards:
-    description: Hello
+name: ${NAME}
+version: '${VERSION}'
+api-version: '${MINECRAFT_VERSION}'
+main: ru.joutak.jtny.JTNYPlugin
+description: 'Новогодний плагин JouTak SMP'
+authors: ['EnderDissa']
+website: ${WEBSITE}
+libraries:
+  - 'org.jetbrains.kotlin:kotlin-stdlib:${KOTLIN_VERSION}'
+  - 'com.zaxxer:HikariCP:${HIKARI_VERSION}'
+  - 'org.mariadb.jdbc:mariadb-java-client:${MARIADB_VERSION}'
 permissions:
   joutak.newyear.admin:
     description: Доступ к командам админа в JTNY

@@ -1,0 +1,33 @@
+version: 1
+common-cap: 99
+player-heads:
+  points-per-owner: 7
+bulk:
+  full-points: 11
+  divisor: 4
+default:
+  cap: 70
+  half: 13
+families:
+  stationery:
+    cap: 45
+    half: 7
+    common: false
+    bulk: true
+    items:
+      PAPER: 1
+      BOOK: 3
+  feather:
+    cap: 777
+    half: 3
+    common: false
+    items:
+      FEATHER: 1
+    trims:
+      'minecraft:sentry': 11
+    potions:
+      'minecraft:night_vision': 2
+enchantments:
+  'minecraft:knockback':
+    book-family: feather
+    book-units: 3

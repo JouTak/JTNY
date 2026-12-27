@@ -1,0 +1,17 @@
+[versions]
+kotlin = "2.4.20"
+jdk = "25"
+minecraft = "26.3"
+paper = "26.3.build.277-stable"
+shadow = "9.1.0"
+hikari = "5.1.0"
+mariadb = "3.5.10"
+
+[libraries]
+kotlin = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
+paper = { module = "io.papermc.paper:paper-api", version.ref = "paper" }
+hikari = { module = "com.zaxxer:HikariCP", version.ref = "hikari" }
+
+[plugins]
+shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }
+kotlinJvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
