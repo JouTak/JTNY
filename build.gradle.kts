@@ -22,6 +22,7 @@ repositories {
 dependencies {
     compileOnly(libs.kotlin)
     compileOnly(libs.paper)
+    compileOnly(libs.hikari)
 }
 
 kotlin {
@@ -47,6 +48,8 @@ tasks.processResources {
         "VERSION" to project.version,
         "MINECRAFT_VERSION" to libs.versions.minecraft.get(),
         "KOTLIN_VERSION" to libs.versions.kotlin.get(),
+        "HIKARI_VERSION" to libs.versions.hikari.get(),
+        "MARIADB_VERSION" to libs.versions.mariadb.get(),
         "WEBSITE" to website,
     )
 

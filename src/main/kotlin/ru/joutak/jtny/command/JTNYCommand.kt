@@ -10,7 +10,7 @@ import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import ru.joutak.jtny.santa.SantaManager
 import ru.joutak.jtny.santa.TreeBlock
-import java.io.IOException
+import java.sql.SQLException
 import java.util.UUID
 import java.util.logging.Level
 import java.util.logging.Logger
@@ -60,7 +60,7 @@ internal class JTNYCommand(private val santa: SantaManager, private val logger: 
 
         try {
             santa.setTree(first, point)
-        } catch (exception: IOException) {
+        } catch (exception: SQLException) {
             logger.log(Level.SEVERE, "Не удалось сохранить область ёлки", exception)
             sender.sendMessage(Component.text("Не удалось сохранить область ёлки.", NamedTextColor.RED))
             return 0
@@ -74,7 +74,7 @@ internal class JTNYCommand(private val santa: SantaManager, private val logger: 
     private fun update(sender: CommandSender, running: Boolean): Int {
         val changed = try {
             santa.updateRunning(running)
-        } catch (exception: IOException) {
+        } catch (exception: SQLException) {
             logger.log(Level.SEVERE, "Не удалось сохранить состояние Тайного Санты", exception)
             sender.sendMessage(Component.text("Не удалось сохранить состояние Тайного Санты.", NamedTextColor.RED))
             return 0

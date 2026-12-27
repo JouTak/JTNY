@@ -6,11 +6,10 @@ import org.bukkit.block.Block
 import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
 import org.bukkit.persistence.PersistentDataType
+import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
-import java.util.Base64
 import java.util.UUID
-import kotlin.random.Random
 
 internal class SantaManager(
     private val store: SantaStore,
@@ -19,7 +18,13 @@ internal class SantaManager(
     private val giftLifetime: Duration,
     private val delivery: DeliverySettings,
 ) {
-    private data class Candidate(val player: Player, val slot: Int, val gifts: List<Gift>, val lastDelivery: Instant?)
+    private data class Candidate(
+        val player: Player,
+        val slot: Int,
+        val gifts: List<Gift>,
+        val received: Int,
+        val lastDelivery: Instant?,
+    )
     private enum class Receipt { READY, GIVEN }
 
     init {
@@ -28,11 +33,19 @@ internal class SantaManager(
     }
 
     private var state = store.load()
+    private var needsReload = false
 
     val running: Boolean
         get() = state.running
 
+    private fun refresh() {
+        if (!needsReload) return
+        state = store.load()
+        needsReload = false
+    }
+
     fun updateRunning(running: Boolean): Boolean {
+        refresh()
         if (this.running == running) return false
 
         val now = Instant.now()
@@ -40,7 +53,7 @@ internal class SantaManager(
             val reason = returnReason(gift, now) ?: ReturnReason.EVENT_STOPPED
             when (gift.status) {
                 GiftStatus.QUEUED -> gift.copy(status = GiftStatus.RETURN_PENDING, returnReason = reason)
-                GiftStatus.DELIVERING -> gift.copy(returnReason = reason)
+                GiftStatus.ACCEPTING, GiftStatus.DELIVERING -> gift.copy(returnReason = reason)
                 else -> gift
             }
         }
@@ -49,23 +62,36 @@ internal class SantaManager(
     }
 
     fun setTree(first: TreeBlock, second: TreeBlock) {
+        refresh()
         save(state.copy(tree = TreeRegion(first, second)))
     }
 
     fun isTree(block: Block): Boolean = state.tree?.contains(block) == true
 
-    fun enqueueGift(donor: UUID, bundle: ItemStack) {
+    fun prepareGift(player: Player, bundle: ItemStack): UUID {
+        refresh()
         check(running) { "Тайный Санта остановлен" }
+        recoverTransfer(player)
         val gift = Gift(
             id = UUID.randomUUID(),
-            donor = donor,
-            sentAt = Instant.now(),
-            bundle = Base64.getEncoder().encodeToString(bundle.serializeAsBytes()),
+            donor = player.uniqueId,
+            sentAt = null,
+            bundle = bundle.serializeAsBytes(),
+            status = GiftStatus.ACCEPTING,
+            transferAt = Instant.now(),
         )
-        saveGift(gift)
+        prepareTransfer(player, gift)
+        return gift.id
+    }
+
+    fun completeGift(player: Player, giftId: UUID) {
+        val gift = checkNotNull(state.gifts[giftId])
+        check(gift.status == GiftStatus.ACCEPTING && gift.donor == player.uniqueId)
+        confirmTransfer(player, gift)
     }
 
     fun deliverNext(players: Collection<Player>, now: Instant): Player? {
+        refresh()
         val queued = state.gifts.values.filter { it.status == GiftStatus.QUEUED && returnReason(it, now) == null }
         if (!running || players.isEmpty() || queued.isEmpty()) {
             if (state.nextDeliveryAt != null) save(state.copy(nextDeliveryAt = null))
@@ -86,31 +112,45 @@ internal class SantaManager(
             val cutoff = now.minus(pairCooldown)
             val recent = history.filter { checkNotNull(it.deliveredAt).isAfter(cutoff) }.mapTo(mutableSetOf()) { it.donor }
             val gifts = queued.filter { it.donor != player.uniqueId && it.donor != last?.donor && it.donor !in recent }
-            if (gifts.isEmpty()) null else Candidate(player, slot, gifts, last?.deliveredAt)
+            if (gifts.isEmpty()) null else Candidate(player, slot, gifts, history.size, last?.deliveredAt)
         }
-        if (candidates.isEmpty()) return null
+        val recipientCooldown = delivery.recipientCooldown(candidates.size)
+        val coolingDown = state.gifts.values.mapNotNull { gift ->
+            gift.recipient?.takeIf {
+                (gift.status == GiftStatus.DELIVERED || gift.status == GiftStatus.BLOCKED) &&
+                    gift.recipientEligibleAt?.isAfter(now) == true
+            }
+        }.toSet()
+        val eligible = candidates.filter { candidate ->
+            candidate.player.uniqueId !in coolingDown &&
+                candidate.lastDelivery?.plus(recipientCooldown)?.isAfter(now) != true
+        }
+        if (eligible.isEmpty()) return null
         if (next == null) {
             save(state.copy(nextDeliveryAt = now.plus(delivery.minGap)))
             return null
         }
 
-        val priorityCutoff = now.minus(Duration.ofHours(2))
-        val priority = candidates.filter { it.lastDelivery == null || !it.lastDelivery.isAfter(priorityCutoff) }
-        val pool = if (priority.isNotEmpty() && Random.nextInt(4) != 0) priority else candidates
-        val candidate = pool.random()
+        val fewestReceived = eligible.minOf { it.received }
+        val candidate = eligible.filter { it.received == fewestReceived }.random()
         val gift = candidate.gifts.random()
-        val remaining = candidates.asSequence().flatMap { it.gifts.asSequence() }.map { it.id }.toSet().size - 1
+        val remaining = eligible.asSequence().flatMap { it.gifts.asSequence() }.map { it.id }.toSet().size - 1
         val nextDelivery = now.plus(delivery.gap(remaining))
         handOver(
             candidate.player,
             candidate.slot,
-            gift.copy(status = GiftStatus.DELIVERING, recipient = candidate.player.uniqueId),
+            gift.copy(
+                status = GiftStatus.DELIVERING,
+                recipient = candidate.player.uniqueId,
+                recipientEligibleAt = now.plus(recipientCooldown),
+            ),
             nextDelivery,
         )
         return candidate.player
     }
 
     fun expireWaiting(now: Instant = Instant.now()) {
+        refresh()
         val expired = state.gifts.values.mapNotNull { gift ->
             if (gift.status != GiftStatus.QUEUED) return@mapNotNull null
             val reason = returnReason(gift, now) ?: return@mapNotNull null
@@ -123,6 +163,7 @@ internal class SantaManager(
 
     fun returnGifts(player: Player): Int {
         if (!player.isOnline || player.isDead) return 0
+        refresh()
         recoverTransfer(player)
 
         var returned = 0
@@ -139,17 +180,16 @@ internal class SantaManager(
     private fun returnReason(gift: Gift, now: Instant): ReturnReason? = when {
         gift.returnReason != null -> gift.returnReason
         !running -> ReturnReason.EVENT_STOPPED
-        !gift.sentAt.plus(giftLifetime).isAfter(now) -> ReturnReason.EXPIRED
+        gift.sentAt?.plus(giftLifetime)?.isAfter(now) == false -> ReturnReason.EXPIRED
         else -> null
     }
 
     private fun freeSlot(player: Player): Int = player.inventory.storageContents.indexOfFirst { it == null || it.isEmpty }
 
-    fun giftHistory(): Collection<Gift> = state.gifts.values
-
     fun pendingPlayers(): Set<UUID> = state.gifts.values.mapNotNull(::transferTarget).toSet()
 
     fun recoverOfflineTransfer(player: OfflinePlayer) {
+        refresh()
         val transfer = state.gifts.values.firstOrNull { transferTarget(it) == player.uniqueId } ?: return
         val receipt = try {
             player.persistentDataContainer.get(receiptKey, PersistentDataType.STRING)
@@ -167,36 +207,37 @@ internal class SantaManager(
     }
 
     private fun handOver(player: Player, slot: Int, gift: Gift, nextDeliveryAt: Instant? = state.nextDeliveryAt) {
-        check(player.uniqueId == transferTarget(gift) && player.uniqueId !in pendingPlayers())
         val bundle = try {
-            ItemStack.deserializeBytes(Base64.getDecoder().decode(gift.bundle)).also { check(!it.isEmpty) }
+            ItemStack.deserializeBytes(gift.bundle).also { check(!it.isEmpty) }
         } catch (exception: Exception) {
-            saveGift(gift.copy(status = GiftStatus.BLOCKED, recipient = null, blockReason = BlockReason.INVALID_BUNDLE))
+            saveGift(gift.copy(
+                status = GiftStatus.BLOCKED,
+                recipient = null,
+                recipientEligibleAt = null,
+                blockReason = BlockReason.INVALID_BUNDLE,
+            ))
             throw IllegalStateException("Не удалось восстановить мешочек подарка ${gift.id}", exception)
         }
 
-        val receipt = player.persistentDataContainer
         val transfer = gift.copy(transferAt = Instant.now())
-        receipt.set(receiptKey, PersistentDataType.STRING, receiptValue(transfer, Receipt.READY))
-        player.saveData()
+        prepareTransfer(player, transfer, nextDeliveryAt)
         check(player.isOnline && !player.isDead && player.inventory.getItem(slot)?.isEmpty != false)
-        saveGift(transfer, nextDeliveryAt)
+        player.inventory.setItem(slot, bundle)
+        confirmTransfer(player, transfer)
+    }
 
-        try {
-            player.inventory.setItem(slot, bundle)
-            receipt.set(receiptKey, PersistentDataType.STRING, receiptValue(transfer, Receipt.GIVEN))
-            player.saveData()
-            finishTransfer(transfer)
-        } catch (exception: Exception) {
-            try {
-                player.inventory.setItem(slot, null)
-                receipt.set(receiptKey, PersistentDataType.STRING, receiptValue(transfer, Receipt.READY))
-                player.saveData()
-            } catch (rollbackFailure: Exception) {
-                exception.addSuppressed(rollbackFailure)
-            }
-            throw exception
-        }
+    private fun prepareTransfer(player: Player, transfer: Gift, nextDeliveryAt: Instant? = state.nextDeliveryAt) {
+        check(player.uniqueId == transferTarget(transfer) && player.uniqueId !in pendingPlayers())
+        player.persistentDataContainer.set(receiptKey, PersistentDataType.STRING, receiptValue(transfer, Receipt.READY))
+        player.saveData()
+        saveGift(transfer, nextDeliveryAt)
+    }
+
+    private fun confirmTransfer(player: Player, transfer: Gift) {
+        val receipt = player.persistentDataContainer
+        receipt.set(receiptKey, PersistentDataType.STRING, receiptValue(transfer, Receipt.GIVEN))
+        player.saveData()
+        finishTransfer(transfer)
         receipt.remove(receiptKey)
     }
 
@@ -218,7 +259,7 @@ internal class SantaManager(
 
     private fun transferTarget(gift: Gift): UUID? = when (gift.status) {
         GiftStatus.DELIVERING -> checkNotNull(gift.recipient)
-        GiftStatus.RETURNING -> gift.donor
+        GiftStatus.ACCEPTING, GiftStatus.RETURNING -> gift.donor
         else -> null
     }
 
@@ -231,22 +272,37 @@ internal class SantaManager(
 
     private fun blockUnconfirmedTransfer(gift: Gift, cause: Exception? = null): Nothing {
         saveGift(gift.copy(status = GiftStatus.BLOCKED, blockReason = BlockReason.MISSING_RECEIPT))
-        val message = "Нет подтверждения передачи подарка ${gift.id} игроку ${transferTarget(gift)}. Подарок сохранён для проверки"
+        val message = "Нет подтверждения операции с подарком ${gift.id} у игрока ${transferTarget(gift)}. Подарок сохранён для проверки"
         throw IllegalStateException(message, cause)
     }
 
     private fun releaseTransfer(gift: Gift) {
+        if (gift.status == GiftStatus.ACCEPTING) {
+            saveGift(gift.copy(status = GiftStatus.CANCELLED, transferAt = null))
+            return
+        }
         val reason = returnReason(gift, Instant.now())
         val status = if (reason == null) GiftStatus.QUEUED else GiftStatus.RETURN_PENDING
-        saveGift(gift.copy(status = status, recipient = null, returnReason = reason, transferAt = null))
+        saveGift(gift.copy(
+            status = status,
+            recipient = null,
+            recipientEligibleAt = null,
+            returnReason = reason,
+            transferAt = null,
+        ))
     }
 
     private fun finishTransfer(gift: Gift) {
-        val now = Instant.now()
-        val completed = if (gift.status == GiftStatus.RETURNING) {
-            gift.copy(status = GiftStatus.RETURNED, returnedAt = now)
-        } else {
-            gift.copy(status = GiftStatus.DELIVERED, deliveredAt = now, returnReason = null)
+        val time = checkNotNull(gift.transferAt)
+        val completed = when (gift.status) {
+            GiftStatus.ACCEPTING -> {
+                val reason = returnReason(gift, Instant.now())
+                val status = if (reason == null) GiftStatus.QUEUED else GiftStatus.RETURN_PENDING
+                gift.copy(status = status, sentAt = time, returnReason = reason)
+            }
+            GiftStatus.DELIVERING -> gift.copy(status = GiftStatus.DELIVERED, deliveredAt = time, returnReason = null)
+            GiftStatus.RETURNING -> gift.copy(status = GiftStatus.RETURNED, returnedAt = time)
+            else -> error("Подарок ${gift.id} не участвует в передаче")
         }
         saveGift(completed.copy(transferAt = null))
     }
@@ -256,7 +312,11 @@ internal class SantaManager(
     }
 
     private fun save(updatedState: SantaState) {
-        store.save(updatedState)
-        state = updatedState
+        try {
+            state = store.save(state, updatedState)
+        } catch (exception: SQLException) {
+            needsReload = true
+            throw exception
+        }
     }
 }

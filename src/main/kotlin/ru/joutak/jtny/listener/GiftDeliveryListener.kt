@@ -13,6 +13,7 @@ import org.bukkit.event.player.PlayerQuitEvent
 import ru.joutak.jtny.santa.DeliverySettings
 import ru.joutak.jtny.santa.OnlineStatistics
 import ru.joutak.jtny.santa.SantaManager
+import java.sql.SQLException
 import java.time.Instant
 import java.util.UUID
 import java.util.logging.Level
@@ -38,8 +39,7 @@ internal class GiftDeliveryListener(
                 logger.log(Level.WARNING, "Не удалось записать вход игрока для статистики", exception)
             }
         }
-        expireWaiting(now)
-        returnGifts(player)
+        if (expireWaiting(now)) returnGifts(player)
     }
 
     @EventHandler
@@ -61,17 +61,21 @@ internal class GiftDeliveryListener(
             }
         }
 
+        if (!expireWaiting(now)) return
         for (id in santa.pendingPlayers() - onlineIds) {
             try {
                 santa.recoverOfflineTransfer(Bukkit.getOfflinePlayer(id))
+            } catch (exception: SQLException) {
+                logger.log(Level.WARNING, "Не удалось сверить передачи подарков в базе", exception)
+                return
             } catch (exception: Exception) {
                 logger.log(Level.WARNING, "Не удалось сверить передачу подарка игроку $id", exception)
             }
         }
 
-        val queueUpdated = expireWaiting(now)
-        players.forEach(::returnGifts)
-        if (!queueUpdated) return
+        for (player in players) {
+            if (!returnGifts(player)) return
+        }
 
         val playing = players.filter {
             it.isOnline && !it.isDead &&
@@ -96,12 +100,12 @@ internal class GiftDeliveryListener(
         false
     }
 
-    private fun returnGifts(player: Player) {
-        try {
-            val count = santa.returnGifts(player)
-            if (count > 0) player.sendMessage(Component.text("Возвращено подарков от Тайного Санты: $count."))
-        } catch (exception: Exception) {
-            logger.log(Level.SEVERE, "Не удалось вернуть подарки игроку ${player.name}", exception)
-        }
+    private fun returnGifts(player: Player): Boolean = try {
+        val count = santa.returnGifts(player)
+        if (count > 0) player.sendMessage(Component.text("Возвращено подарков от Тайного Санты: $count."))
+        true
+    } catch (exception: Exception) {
+        logger.log(Level.SEVERE, "Не удалось вернуть подарки игроку ${player.name}", exception)
+        exception !is SQLException
     }
 }

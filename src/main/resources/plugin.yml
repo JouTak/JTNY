@@ -7,6 +7,8 @@ authors: ['EnderDissa']
 website: ${WEBSITE}
 libraries:
   - 'org.jetbrains.kotlin:kotlin-stdlib:${KOTLIN_VERSION}'
+  - 'com.zaxxer:HikariCP:${HIKARI_VERSION}'
+  - 'org.mariadb.jdbc:mariadb-java-client:${MARIADB_VERSION}'
 permissions:
   joutak.newyear.admin:
     description: Доступ к командам админа в JTNY

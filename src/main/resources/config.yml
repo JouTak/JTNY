@@ -1,10 +1,16 @@
 pair-cooldown-hours: 24
 gift-lifetime-hours: 72
 tree-blocks: []
+database:
+  jdbcUrl: ''
+  username: ''
+  password: ''
 delivery:
   min-session-minutes: 5
   max-idle-minutes: 3
   min-gap-minutes: 5
   max-gap-minutes: 20
   spread-hours: 12
+  solo-recipient-cooldown-hours: 12
+  min-recipient-cooldown-hours: 2
 statistics-time-zone: Europe/Moscow

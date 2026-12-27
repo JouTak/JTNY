@@ -15,7 +15,7 @@ internal data class DailyOnline(
     val peak: Int = 0,
 )
 
-internal class OnlineStatistics(private val file: Path, val zone: ZoneId) {
+internal class OnlineStatistics(private val file: Path, private val zone: ZoneId) {
     private var lastSample: Long
     private var days: Map<LocalDate, DailyOnline>
 
@@ -36,8 +36,6 @@ internal class OnlineStatistics(private val file: Path, val zone: ZoneId) {
             }
         }.orEmpty()
     }
-
-    fun snapshot(): Map<LocalDate, DailyOnline> = days
 
     fun recordJoin(now: Instant, player: UUID, online: Int) {
         val date = now.atZone(zone).toLocalDate()

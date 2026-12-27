@@ -13,7 +13,6 @@ import org.bukkit.event.inventory.InventoryType.SlotType
 import org.bukkit.inventory.meta.BundleMeta
 import org.bukkit.inventory.view.AnvilView
 import ru.joutak.jtny.santa.SantaManager
-import java.io.IOException
 import java.util.logging.Level
 import java.util.logging.Logger
 
@@ -46,9 +45,9 @@ internal class GiftAnvilListener(private val santa: SantaManager, private val lo
         val cost = view.repairCost
         if (player.gameMode == GameMode.SPECTATOR || cost < 0 || (!creative && player.level < cost)) return
 
-        try {
-            santa.enqueueGift(player.uniqueId, bundle)
-        } catch (exception: IOException) {
+        val giftId = try {
+            santa.prepareGift(player, bundle)
+        } catch (exception: Exception) {
             logger.log(Level.SEVERE, "Не удалось записать подарок в очередь", exception)
             player.sendMessage(
                 Component.text("Не удалось отправить подарок. Мешочек остался на наковальне.", NamedTextColor.RED),
@@ -59,7 +58,13 @@ internal class GiftAnvilListener(private val santa: SantaManager, private val lo
         inventory.firstItem = null
         inventory.result = null
         if (!creative && cost > 0) player.giveExpLevels(-cost)
-        player.saveData()
+        try {
+            santa.completeGift(player, giftId)
+        } catch (exception: Exception) {
+            logger.log(Level.SEVERE, "Не удалось подтвердить отправку подарка $giftId", exception)
+            player.sendMessage(Component.text("Отправка подарка ещё обрабатывается.", NamedTextColor.YELLOW))
+            return
+        }
         player.sendMessage(Component.text("Подарок запечатан и добавлен в очередь.", NamedTextColor.GREEN))
     }
 }

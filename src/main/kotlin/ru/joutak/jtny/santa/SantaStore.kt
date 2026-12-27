@@ -1,94 +1,187 @@
 package ru.joutak.jtny.santa
 
-import org.bukkit.configuration.ConfigurationSection
-import org.bukkit.configuration.file.YamlConfiguration
-import java.nio.file.Files
-import java.nio.file.Path
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
+import java.sql.SQLException
+import java.sql.Types
 import java.time.Instant
 import java.util.UUID
+import javax.sql.DataSource
 
 internal data class SantaState(
     val running: Boolean,
     val tree: TreeRegion?,
     val gifts: Map<UUID, Gift>,
-    val nextDeliveryAt: Instant? = null,
+    val nextDeliveryAt: Instant?,
+    val revision: Long,
 )
 
-internal class SantaStore(private val directory: Path) {
-    private val giftsFile = directory.resolve("gifts.yml")
-
-    fun load(): SantaState {
-        if (Files.notExists(giftsFile)) return SantaState(running = false, tree = null, gifts = emptyMap())
-
-        val config = YamlConfiguration().apply { load(giftsFile.toFile()) }
-        check(config.isBoolean("running")) { "Некорректное состояние Тайного Санты" }
-        val tree = config.getConfigurationSection("tree")?.let(::readTree)
-        val section = checkNotNull(config.getConfigurationSection("gifts")) { "Некорректная очередь подарков" }
-        val gifts = section.getKeys(false).associate { key ->
-            val id = UUID.fromString(key)
-            id to readGift(id, checkNotNull(section.getConfigurationSection(key)))
+internal class SantaStore(private val dataSource: DataSource) {
+    init {
+        dataSource.connection.use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS jtny_state (
+                        id TINYINT PRIMARY KEY,
+                        revision BIGINT NOT NULL DEFAULT 0,
+                        running BOOLEAN NOT NULL DEFAULT FALSE,
+                        next_delivery_at BIGINT,
+                        tree_world CHAR(36),
+                        tree_min_x INT, tree_min_y INT, tree_min_z INT,
+                        tree_max_x INT, tree_max_y INT, tree_max_z INT
+                    ) ENGINE=InnoDB
+                    """.trimIndent(),
+                )
+                statement.executeUpdate("INSERT INTO jtny_state (id) VALUES (1) ON DUPLICATE KEY UPDATE id = 1")
+                statement.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS jtny_gifts (
+                        id CHAR(36) PRIMARY KEY,
+                        donor CHAR(36) NOT NULL,
+                        sent_at BIGINT,
+                        bundle LONGBLOB NOT NULL,
+                        status VARCHAR(24) NOT NULL,
+                        recipient CHAR(36),
+                        delivered_at BIGINT,
+                        recipient_eligible_at BIGINT,
+                        return_reason VARCHAR(24),
+                        returned_at BIGINT,
+                        transfer_at BIGINT,
+                        block_reason VARCHAR(24),
+                        INDEX jtny_gifts_status_sent (status, sent_at),
+                        INDEX jtny_gifts_recipient_delivered (recipient, delivered_at)
+                    ) ENGINE=InnoDB
+                    """.trimIndent(),
+                )
+            }
         }
-        val nextDeliveryAt = config.getString("next-delivery-at")?.let(Instant::parse)
-        return SantaState(config.getBoolean("running"), tree, gifts, nextDeliveryAt)
     }
 
-    fun save(state: SantaState) {
-        val config = YamlConfiguration()
-        config.set("running", state.running)
-        config.set("next-delivery-at", state.nextDeliveryAt?.toString())
-        state.tree?.let {
-            config.createSection(
-                "tree",
-                mapOf(
-                    "world" to it.world.toString(),
-                    "x" to it.x.first,
-                    "y" to it.y.first,
-                    "z" to it.z.first,
-                    "max-x" to it.x.last,
-                    "max-y" to it.y.last,
-                    "max-z" to it.z.last,
-                ),
-            )
+    fun load(): SantaState = transaction { connection ->
+        connection.createStatement().use { statement ->
+            val state = statement.executeQuery("SELECT * FROM jtny_state WHERE id = 1 FOR UPDATE").use { row ->
+                check(row.next()) { "В базе данных отсутствует состояние Тайного Санты" }
+                SantaState(
+                    running = row.getBoolean("running"),
+                    tree = row.getString("tree_world")?.let { world ->
+                        TreeRegion(
+                            UUID.fromString(world),
+                            row.getInt("tree_min_x")..row.getInt("tree_max_x"),
+                            row.getInt("tree_min_y")..row.getInt("tree_max_y"),
+                            row.getInt("tree_min_z")..row.getInt("tree_max_z"),
+                        )
+                    },
+                    gifts = emptyMap(),
+                    nextDeliveryAt = row.getInstant("next_delivery_at"),
+                    revision = row.getLong("revision"),
+                )
+            }
+            val gifts = statement.executeQuery("SELECT * FROM jtny_gifts").use { rows ->
+                buildMap {
+                    while (rows.next()) {
+                        val gift = readGift(rows)
+                        put(gift.id, gift)
+                    }
+                }
+            }
+            state.copy(gifts = gifts)
         }
-        val gifts = config.createSection("gifts")
-        for (gift in state.gifts.values) {
-            val section = gifts.createSection(gift.id.toString())
-            section.set("donor", gift.donor.toString())
-            section.set("sent-at", gift.sentAt.toString())
-            section.set("bundle", gift.bundle)
-            section.set("status", gift.status.name)
-            section.set("recipient", gift.recipient?.toString())
-            section.set("delivered-at", gift.deliveredAt?.toString())
-            section.set("return-reason", gift.returnReason?.name)
-            section.set("returned-at", gift.returnedAt?.toString())
-            section.set("transfer-at", gift.transferAt?.toString())
-            section.set("block-reason", gift.blockReason?.name)
-        }
-
-        config.saveAtomically(giftsFile)
     }
 
-    private fun readTree(section: ConfigurationSection): TreeRegion {
-        check(listOf("x", "y", "z", "max-x", "max-y", "max-z").all(section::isInt)) {
-            "Некорректные границы области ёлки"
+    fun save(previous: SantaState, updated: SantaState): SantaState = transaction { connection ->
+        connection.prepareStatement(
+            """
+            UPDATE jtny_state SET revision = revision + 1, running = ?, next_delivery_at = ?,
+                tree_world = ?, tree_min_x = ?, tree_min_y = ?, tree_min_z = ?,
+                tree_max_x = ?, tree_max_y = ?, tree_max_z = ?
+            WHERE id = 1 AND revision = ?
+            """.trimIndent(),
+        ).use { statement ->
+            val tree = updated.tree
+            statement.setBoolean(1, updated.running)
+            statement.setInstant(2, updated.nextDeliveryAt)
+            statement.setString(3, tree?.world?.toString())
+            statement.setObject(4, tree?.x?.first, Types.INTEGER)
+            statement.setObject(5, tree?.y?.first, Types.INTEGER)
+            statement.setObject(6, tree?.z?.first, Types.INTEGER)
+            statement.setObject(7, tree?.x?.last, Types.INTEGER)
+            statement.setObject(8, tree?.y?.last, Types.INTEGER)
+            statement.setObject(9, tree?.z?.last, Types.INTEGER)
+            statement.setLong(10, previous.revision)
+            if (statement.executeUpdate() != 1) throw SQLException("Состояние Тайного Санты изменилось в базе данных")
         }
-        val world = UUID.fromString(checkNotNull(section.getString("world")))
-        val first = TreeBlock(world, section.getInt("x"), section.getInt("y"), section.getInt("z"))
-        val second = TreeBlock(world, section.getInt("max-x"), section.getInt("max-y"), section.getInt("max-z"))
-        return TreeRegion(first, second)
+        val changed = updated.gifts.values.filter { previous.gifts[it.id] != it }
+        if (changed.isNotEmpty()) writeGifts(connection, changed)
+        updated.copy(revision = previous.revision + 1)
     }
 
-    private fun readGift(id: UUID, section: ConfigurationSection): Gift = Gift(
-        id = id,
-        donor = UUID.fromString(checkNotNull(section.getString("donor"))),
-        sentAt = Instant.parse(checkNotNull(section.getString("sent-at"))),
-        bundle = checkNotNull(section.getString("bundle")),
-        status = GiftStatus.valueOf(checkNotNull(section.getString("status"))),
-        recipient = section.getString("recipient")?.let(UUID::fromString),
-        deliveredAt = section.getString("delivered-at")?.let(Instant::parse),
-        returnReason = section.getString("return-reason")?.let(ReturnReason::valueOf),
-        returnedAt = section.getString("returned-at")?.let(Instant::parse),
-        transferAt = section.getString("transfer-at")?.let(Instant::parse),
-        blockReason = section.getString("block-reason")?.let(BlockReason::valueOf),
+    private fun writeGifts(connection: Connection, gifts: List<Gift>) {
+        connection.prepareStatement(
+            """
+            INSERT INTO jtny_gifts
+                (id, donor, sent_at, bundle, status, recipient, delivered_at, recipient_eligible_at,
+                 return_reason, returned_at, transfer_at, block_reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE sent_at = VALUES(sent_at), status = VALUES(status), recipient = VALUES(recipient),
+                delivered_at = VALUES(delivered_at), recipient_eligible_at = VALUES(recipient_eligible_at),
+                return_reason = VALUES(return_reason), returned_at = VALUES(returned_at),
+                transfer_at = VALUES(transfer_at), block_reason = VALUES(block_reason)
+            """.trimIndent(),
+        ).use { statement ->
+            for (gift in gifts) {
+                statement.setString(1, gift.id.toString())
+                statement.setString(2, gift.donor.toString())
+                statement.setInstant(3, gift.sentAt)
+                statement.setBytes(4, gift.bundle)
+                statement.setString(5, gift.status.name)
+                statement.setString(6, gift.recipient?.toString())
+                statement.setInstant(7, gift.deliveredAt)
+                statement.setInstant(8, gift.recipientEligibleAt)
+                statement.setString(9, gift.returnReason?.name)
+                statement.setInstant(10, gift.returnedAt)
+                statement.setInstant(11, gift.transferAt)
+                statement.setString(12, gift.blockReason?.name)
+                statement.addBatch()
+            }
+            statement.executeBatch()
+        }
+    }
+
+    private fun readGift(row: ResultSet): Gift = Gift(
+        id = UUID.fromString(row.getString("id")),
+        donor = UUID.fromString(row.getString("donor")),
+        sentAt = row.getInstant("sent_at"),
+        bundle = row.getBytes("bundle"),
+        status = GiftStatus.valueOf(row.getString("status")),
+        recipient = row.getString("recipient")?.let(UUID::fromString),
+        deliveredAt = row.getInstant("delivered_at"),
+        recipientEligibleAt = row.getInstant("recipient_eligible_at"),
+        returnReason = row.getString("return_reason")?.let(ReturnReason::valueOf),
+        returnedAt = row.getInstant("returned_at"),
+        transferAt = row.getInstant("transfer_at"),
+        blockReason = row.getString("block_reason")?.let(BlockReason::valueOf),
     )
+
+    private fun PreparedStatement.setInstant(index: Int, value: Instant?) {
+        setObject(index, value?.toEpochMilli(), Types.BIGINT)
+    }
+
+    private fun ResultSet.getInstant(column: String): Instant? {
+        val value = getLong(column)
+        return if (wasNull()) null else Instant.ofEpochMilli(value)
+    }
+
+    private fun <T> transaction(action: (Connection) -> T): T = dataSource.connection.use { connection ->
+        connection.autoCommit = false
+        try {
+            val result = action(connection)
+            connection.commit()
+            result
+        } catch (exception: Exception) {
+            runCatching { connection.rollback() }.onFailure(exception::addSuppressed)
+            throw exception
+        }
+    }
 }

@@ -1,5 +1,7 @@
 package ru.joutak.jtny
 
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
@@ -16,6 +18,8 @@ import java.time.Duration
 import java.time.ZoneId
 
 class JTNYPlugin : JavaPlugin() {
+    private var database: HikariDataSource? = null
+
     override fun onEnable() {
         saveDefaultConfig()
         val settings = DeliverySettings(
@@ -24,13 +28,8 @@ class JTNYPlugin : JavaPlugin() {
             minGap = Duration.ofMinutes(config.getLong("delivery.min-gap-minutes")),
             maxGap = Duration.ofMinutes(config.getLong("delivery.max-gap-minutes")),
             spread = Duration.ofHours(config.getLong("delivery.spread-hours")),
-        )
-        val santa = SantaManager(
-            SantaStore(dataFolder.toPath()),
-            NamespacedKey(this, "santa_receipt"),
-            Duration.ofHours(config.getLong("pair-cooldown-hours", 24)),
-            Duration.ofHours(config.getLong("gift-lifetime-hours", 72)),
-            settings,
+            soloCooldown = Duration.ofHours(config.getLong("delivery.solo-recipient-cooldown-hours")),
+            minRecipientCooldown = Duration.ofHours(config.getLong("delivery.min-recipient-cooldown-hours")),
         )
         val configuredBlocks = config.get("tree-blocks", emptyList<String>())
         require(configuredBlocks is List<*>) { "tree-blocks должен содержать список материалов" }
@@ -43,7 +42,16 @@ class JTNYPlugin : JavaPlugin() {
             dataFolder.toPath().resolve("online.yml"),
             ZoneId.of(checkNotNull(config.getString("statistics-time-zone"))),
         )
-        val tree = GiftTreeListener(santa, treeBlocks, online)
+        val source = openDatabase()
+        database = source
+        val santa = SantaManager(
+            SantaStore(source),
+            NamespacedKey(this, "santa_receipt"),
+            Duration.ofHours(config.getLong("pair-cooldown-hours", 24)),
+            Duration.ofHours(config.getLong("gift-lifetime-hours", 72)),
+            settings,
+        )
+        val tree = GiftTreeListener(santa, treeBlocks)
         val delivery = GiftDeliveryListener(santa, settings, online, logger)
         val command = JTNYCommand(santa, logger)
         server.pluginManager.registerEvents(GiftAnvilListener(santa, logger), this)
@@ -55,5 +63,30 @@ class JTNYPlugin : JavaPlugin() {
         }
 
         logger.info("Плагин ${pluginMeta.name} версии ${pluginMeta.version} включён!")
+    }
+
+    override fun onDisable() {
+        database?.close()
+    }
+
+    private fun openDatabase(): HikariDataSource {
+        val url = config.getString("database.jdbcUrl").orEmpty()
+        val user = config.getString("database.username").orEmpty()
+        require(url.startsWith("jdbc:mariadb://") && user.isNotBlank()) {
+            "Укажи database.jdbcUrl и database.username для MariaDB в config.yml JTNY"
+        }
+        return HikariDataSource(HikariConfig().apply {
+            jdbcUrl = url
+            username = user
+            password = config.getString("database.password").orEmpty()
+            driverClassName = "org.mariadb.jdbc.Driver"
+            maximumPoolSize = 2
+            minimumIdle = 1
+            connectionTimeout = 1_000
+            validationTimeout = 750
+            poolName = "JTNY"
+            addDataSourceProperty("connectTimeout", "1000")
+            addDataSourceProperty("socketTimeout", "2000")
+        })
     }
 }

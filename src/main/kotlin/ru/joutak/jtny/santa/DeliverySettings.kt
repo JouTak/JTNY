@@ -8,12 +8,20 @@ internal data class DeliverySettings(
     val minGap: Duration,
     val maxGap: Duration,
     val spread: Duration,
+    val soloCooldown: Duration,
+    val minRecipientCooldown: Duration,
 ) {
     init {
         require(minSession > Duration.ZERO && maxIdle > Duration.ZERO) { "Время сессии и предел AFK должны быть положительными" }
         require(minGap > Duration.ZERO && maxGap >= minGap && spread >= maxGap) { "Некорректные интервалы выдачи подарков" }
+        require(minRecipientCooldown > Duration.ZERO && soloCooldown >= minRecipientCooldown) {
+            "Некорректные интервалы персонального кулдауна"
+        }
     }
 
     fun gap(eligibleGifts: Int): Duration =
         spread.dividedBy(eligibleGifts.coerceAtLeast(1).toLong()).coerceIn(minGap, maxGap)
+
+    fun recipientCooldown(compatiblePlayers: Int): Duration =
+        soloCooldown.dividedBy(compatiblePlayers.coerceAtLeast(1).toLong()).coerceAtLeast(minRecipientCooldown)
 }
