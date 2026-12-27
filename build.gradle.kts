@@ -1,55 +1,68 @@
-group = "com.joutak"
-version = System.getProperty("version")
-val commitHash = System.getProperty("commitHash")
-if (commitHash.isNotBlank()) {
-    version = "$version-$commitHash"
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+val group: String by project
+val version: String by project
+val repo: String by project
+
+project.group = group
+project.version = version
+
+plugins {
+    alias(libs.plugins.kotlinJvm)
+    alias(libs.plugins.shadow)
 }
 
-val targetJavaVersion = 17
-plugins {
-    kotlin("jvm") version "2.1.0"
-    id("com.github.johnrengelman.shadow") version "8.1.1"
-}
+val javaVersion = libs.versions.jdk.get().toInt()
 
 repositories {
     mavenCentral()
-    maven("https://repo.papermc.io/repository/maven-public/") {
-        name = "papermc-repo"
-    }
-    maven("https://oss.sonatype.org/content/groups/public/") {
-        name = "sonatype"
-    }
+    maven("https://repo.papermc.io/repository/maven-public/")
 }
 
 dependencies {
-    compileOnly("io.papermc.paper:paper-api:1.20.1-R0.1-SNAPSHOT")
-    implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk8")
-    implementation("org.jetbrains.kotlin:kotlin-stdlib")
+    compileOnly(libs.kotlin)
+    compileOnly(libs.paper)
 }
-
 
 kotlin {
-    jvmToolchain(targetJavaVersion)
-}
-
-tasks.shadowJar {
-    archiveClassifier = ""
-    archiveFileName.set("${project.name}.jar")
-    if (System.getenv("TESTING") != null) {
-        destinationDirectory.set(file("${layout.projectDirectory}/../1.20.1-server/plugins/"))
+    jvmToolchain(javaVersion)
+    compilerOptions {
+        jvmTarget.set(JvmTarget.fromTarget(javaVersion.toString()))
     }
 }
 
+tasks.build {
+    dependsOn(tasks.shadowJar)
+}
+
 tasks.jar {
-    finalizedBy("shadowJar")
     enabled = false
 }
 
 tasks.processResources {
-    val props = mapOf("version" to version)
+    val commitHash = project.findProperty("commitHash") as String?
+    val website = if (commitHash.isNullOrBlank()) repo else "$repo/tree/$commitHash"
+    val props = mapOf(
+        "NAME" to project.name,
+        "VERSION" to project.version,
+        "MINECRAFT_VERSION" to libs.versions.minecraft.get(),
+        "KOTLIN_VERSION" to libs.versions.kotlin.get(),
+        "WEBSITE" to website,
+    )
+
     inputs.properties(props)
     filteringCharset = "UTF-8"
     filesMatching("plugin.yml") {
         expand(props)
+    }
+}
+
+tasks.shadowJar {
+    archiveFileName.set("${project.name}.jar")
+    if (System.getenv("TEST_PLUGIN_BUILD") != null) {
+        val serverPath = System.getenv("SERVER_PATH")
+        if (serverPath != null) {
+            destinationDirectory.set(file(serverPath).resolve("plugins"))
+        }
     }
 }

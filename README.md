@@ -1,9 +1,9 @@
 # JTNY
-JouTak New Year plugin for JouTak <ins>(joutak.ru-mc.ru)</ins>
 
-## Building JAR
+Новогодний плагин для JouTak SMP на Paper 26.3.
 
-1. Add a project from repo into Intellij IDEA
-2. Use "Run" button on the top right to build jar\
-`[snapshot]` builds go to `plugins/` folder of test server \
-`[release]` builds go to `build/` folder of the project
+## Сборка
+
+В IntelliJ IDEA выбери JDK 25 для Gradle. Конфигурация `JTNY [release]` собирает `build/libs/JTNY.jar`. Конфигурация `JTNY [snapshot]` кладёт JAR в папку `plugins` тестового сервера, указанного в переменной `SERVER_PATH`.
+
+Из консоли — `./gradlew build` или `gradlew.bat build` на Windows.
