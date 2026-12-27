@@ -16,3 +16,5 @@ families:
     common: false
     items:
       FEATHER: 1
+    trims:
+      'minecraft:sentry': 11

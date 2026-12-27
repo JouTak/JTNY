@@ -1,8 +1,12 @@
 package ru.joutak.jtny.santa
 
+import io.papermc.paper.registry.RegistryAccess
+import io.papermc.paper.registry.RegistryKey
 import org.bukkit.Material
+import org.bukkit.NamespacedKey
 import org.bukkit.configuration.ConfigurationSection
 import org.bukkit.inventory.ItemStack
+import org.bukkit.inventory.meta.ArmorMeta
 import org.bukkit.inventory.meta.BundleMeta
 import org.bukkit.inventory.meta.EnchantmentStorageMeta
 import java.math.BigInteger
@@ -47,6 +51,18 @@ internal class GiftValues(config: ConfigurationSection) {
             }
         }
     }
+    private val trimRegistry = RegistryAccess.registryAccess().getRegistry(RegistryKey.TRIM_PATTERN)
+    private val trims = buildMap {
+        for (family in curves.keys) {
+            val patterns = families.getConfigurationSection("$family.trims") ?: continue
+            for (name in patterns.getKeys(false)) {
+                val key = NamespacedKey.fromString(name)
+                require(key != null && trimRegistry.get(key) != null) { "Неизвестный узор в каталоге: $name" }
+                val units = patterns.getLong(name)
+                require(units > 0 && put(key, ItemValue(family, units)) == null) { "Некорректная запись узора: $name" }
+            }
+        }
+    }
     private val bonuses = config.getConfigurationSection("enchantments")?.let { section ->
         section.getKeys(false).associateWith { key ->
             val rule = checkNotNull(section.getConfigurationSection(key))
@@ -78,8 +94,16 @@ internal class GiftValues(config: ConfigurationSection) {
             val multiplier = enchants.mapNotNull { (enchantment, level) ->
                 bonuses[enchantment.key.toString()]?.takeIf { level >= it.level }?.multiplier
             }.maxOrNull() ?: 1L
-            val units = Math.multiplyExact(Math.multiplyExact(value.units, item.amount.toLong()), multiplier)
+            val amount = item.amount.toLong()
+            val units = Math.multiplyExact(Math.multiplyExact(value.units, amount), multiplier)
             quantities.merge(value.family, units) { current, added -> Math.addExact(current, added) }
+
+            val pattern = (meta as? ArmorMeta)?.trim?.pattern
+            val trim = pattern?.let(trimRegistry::getKey)?.let(trims::get)
+            if (trim != null) {
+                val trimUnits = Math.multiplyExact(trim.units, amount)
+                quantities.merge(trim.family, trimUnits) { current, added -> Math.addExact(current, added) }
+            }
         }
         return quantities
     }

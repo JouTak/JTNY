@@ -24,7 +24,9 @@ class JTNYPlugin : JavaPlugin() {
 
     override fun onEnable() {
         saveDefaultConfig()
-        val values = loadValues()
+        val catalog = dataFolder.resolve("values.yml")
+        require(catalog.isFile) { "Добавь values.yml в папку JTNY" }
+        val values = GiftValues(YamlConfiguration().apply { load(catalog) })
         val settings = DeliverySettings(
             minSession = Duration.ofMinutes(config.getLong("delivery.min-session-minutes")),
             maxIdle = Duration.ofMinutes(config.getLong("delivery.max-idle-minutes")),
@@ -71,18 +73,6 @@ class JTNYPlugin : JavaPlugin() {
 
     override fun onDisable() {
         database?.close()
-    }
-
-    private fun loadValues(): GiftValues {
-        val catalog = YamlConfiguration()
-        if (config.getBoolean("use-example-values")) {
-            checkNotNull(getResource("values.example.yml")).reader(Charsets.UTF_8).use { catalog.load(it) }
-        } else {
-            val file = dataFolder.resolve("values.yml")
-            require(file.isFile) { "Добавь values.yml в папку JTNY. Для тестов можно включить use-example-values в config.yml" }
-            catalog.load(file)
-        }
-        return GiftValues(catalog)
     }
 
     private fun openDatabase(): HikariDataSource {
