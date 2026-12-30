@@ -11,13 +11,32 @@ import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import ru.joutak.jtny.santa.DeliverySettings
+import ru.joutak.jtny.santa.ExpireGiftResult
+import ru.joutak.jtny.santa.ForceDeliveryResult
+import ru.joutak.jtny.santa.GiftDelivery
+import ru.joutak.jtny.santa.GiftStatus
 import ru.joutak.jtny.santa.OnlineStatistics
+import ru.joutak.jtny.santa.PlayerDeliveryStatus
 import ru.joutak.jtny.santa.SantaManager
 import java.sql.SQLException
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.logging.Level
 import java.util.logging.Logger
+
+internal data class SkipDeliveryResult(
+    val delivery: GiftDelivery?,
+    val returned: Int,
+    val running: Boolean,
+    val queuedCount: Int,
+    val statuses: List<PlayerDeliveryStatus>,
+)
+
+internal sealed interface ExpireAndReturnResult {
+    data class Done(val expired: Int, val returned: Int) : ExpireAndReturnResult
+    data class Failure(val reason: String) : ExpireAndReturnResult
+}
 
 internal class GiftDeliveryListener(
     private val santa: SantaManager,
@@ -49,9 +68,7 @@ internal class GiftDeliveryListener(
 
     fun tick(players: Collection<Player>) {
         val now = Instant.now()
-        val onlineIds = players.mapTo(mutableSetOf()) { it.uniqueId }
-        joined.keys.retainAll(onlineIds)
-        for (id in onlineIds) joined.putIfAbsent(id, now)
+        val onlineIds = syncOnline(players, now)
 
         if (santa.running) {
             try {
@@ -62,36 +79,139 @@ internal class GiftDeliveryListener(
         }
 
         if (!expireWaiting(now)) return
-        for (id in santa.pendingPlayers() - onlineIds) {
-            try {
-                santa.recoverOfflineTransfer(Bukkit.getOfflinePlayer(id))
-            } catch (exception: SQLException) {
-                logger.log(Level.WARNING, "Не удалось сверить передачи подарков в базе", exception)
-                return
-            } catch (exception: Exception) {
-                logger.log(Level.WARNING, "Не удалось сверить передачу подарка игроку $id", exception)
-            }
-        }
+        if (!recoverOfflineTransfers(onlineIds)) return
 
         for (player in players) {
             if (!returnGifts(player)) return
         }
 
-        val playing = players.filter {
-            it.isOnline && !it.isDead &&
-                (it.gameMode == GameMode.SURVIVAL || it.gameMode == GameMode.ADVENTURE) &&
-                !now.isBefore(joined.getValue(it.uniqueId).plus(settings.minSession)) &&
-                it.idleDuration <= settings.maxIdle
-        }
+        val playing = players.filter { activityBlocker(it, now, ignoreSession = false) == null }
         try {
-            santa.deliverNext(playing, Instant.now())?.let { gift ->
-                gift.recipient.sendMessage(Component.text("Тебе подарок от Тайного Санты!", NamedTextColor.GREEN))
-                val message = if (gift.points > 0) "Твой подарок дошёл! +${gift.points} к рейтингу." else "Твой подарок дошёл!"
-                Bukkit.getPlayer(gift.donor)?.sendMessage(Component.text(message, NamedTextColor.GREEN))
-            }
+            santa.deliverNext(playing, Instant.now())?.let(::notifyDelivery)
         } catch (exception: Exception) {
             logger.log(Level.SEVERE, "Не удалось завершить вручение подарка", exception)
         }
+    }
+
+    fun inspectPlayers(
+        players: Collection<Player>,
+        now: Instant = Instant.now(),
+        ignoreSession: Boolean = false,
+    ): List<PlayerDeliveryStatus> {
+        syncOnline(players, now)
+        return santa.inspectDelivery(players, now) { activityBlocker(it, now, ignoreSession) }
+    }
+
+    fun skipDelivery(players: Collection<Player>): SkipDeliveryResult {
+        val now = Instant.now()
+        val onlineIds = syncOnline(players, now)
+        santa.expireWaiting(now)
+        for (id in santa.pendingPlayers() - onlineIds) {
+            try {
+                santa.recoverOfflineTransfer(Bukkit.getOfflinePlayer(id))
+            } catch (exception: SQLException) {
+                throw exception
+            } catch (exception: Exception) {
+                logger.log(Level.WARNING, "Не удалось сверить передачу подарка игроку $id", exception)
+            }
+        }
+        val returned = returnGiftsForAll(players)
+
+        val playing = players.filter { activityBlocker(it, now, ignoreSession = true) == null }
+        val delivery = santa.deliverNext(playing, Instant.now(), skipWait = true)
+        if (delivery != null) {
+            notifyDelivery(delivery)
+            return SkipDeliveryResult(delivery, returned, santa.running, 0, emptyList())
+        }
+
+        val queuedCount = santa.gifts().count { it.status == GiftStatus.QUEUED }
+        val statuses = if (santa.running && queuedCount > 0) {
+            inspectPlayers(players, Instant.now(), ignoreSession = true)
+        } else {
+            emptyList()
+        }
+        return SkipDeliveryResult(null, returned, santa.running, queuedCount, statuses)
+    }
+
+    fun forceDeliver(players: Collection<Player>, target: Player?, allowSelf: Boolean): ForceDeliveryResult {
+        val now = Instant.now()
+        syncOnline(players, now)
+        santa.expireWaiting(now)
+        returnGiftsForAll(players)
+        val result = santa.forceDeliver(players, target, allowSelf, Instant.now())
+        if (result is ForceDeliveryResult.Delivered) notifyDelivery(result.delivery)
+        return result
+    }
+
+    fun expireAndReturn(players: Collection<Player>, giftId: UUID?): ExpireAndReturnResult {
+        val result = santa.expireQueued(giftId)
+        if (result is ExpireGiftResult.Failure) return ExpireAndReturnResult.Failure(result.reason)
+        val expired = (result as ExpireGiftResult.Expired).count
+        val returned = returnGiftsForAll(players)
+        return ExpireAndReturnResult.Done(expired, returned)
+    }
+
+    private fun returnGiftsForAll(players: Collection<Player>): Int {
+        var returned = 0
+        for (player in players) {
+            try {
+                val count = santa.returnGifts(player)
+                if (count > 0) {
+                    player.sendMessage(Component.text("Возвращено подарков от Тайного Санты: $count."))
+                    returned += count
+                }
+            } catch (exception: SQLException) {
+                throw exception
+            } catch (exception: Exception) {
+                logger.log(Level.SEVERE, "Не удалось вернуть подарки игроку ${player.name}", exception)
+            }
+        }
+        return returned
+    }
+
+    private fun syncOnline(players: Collection<Player>, now: Instant): Set<UUID> {
+        val onlineIds = players.mapTo(mutableSetOf()) { it.uniqueId }
+        joined.keys.retainAll(onlineIds)
+        for (id in onlineIds) joined.putIfAbsent(id, now)
+        return onlineIds
+    }
+
+    private fun recoverOfflineTransfers(onlineIds: Set<UUID>): Boolean {
+        for (id in santa.pendingPlayers() - onlineIds) {
+            try {
+                santa.recoverOfflineTransfer(Bukkit.getOfflinePlayer(id))
+            } catch (exception: SQLException) {
+                logger.log(Level.WARNING, "Не удалось сверить передачи подарков в базе", exception)
+                return false
+            } catch (exception: Exception) {
+                logger.log(Level.WARNING, "Не удалось сверить передачу подарка игроку $id", exception)
+            }
+        }
+        return true
+    }
+
+    private fun activityBlocker(player: Player, now: Instant, ignoreSession: Boolean): String? {
+        if (!player.isOnline) return "офлайн"
+        if (player.isDead) return "мёртв"
+        if (player.gameMode != GameMode.SURVIVAL && player.gameMode != GameMode.ADVENTURE) {
+            return "режим ${player.gameMode.name.lowercase()}"
+        }
+        if (!ignoreSession) {
+            val readyAt = joined.getOrDefault(player.uniqueId, now).plus(settings.minSession)
+            if (now.isBefore(readyAt)) {
+                return "сессия ещё ${formatShortDuration(Duration.between(now, readyAt))}"
+            }
+        }
+        if (player.idleDuration > settings.maxIdle) {
+            return "AFK ${formatShortDuration(player.idleDuration)}"
+        }
+        return null
+    }
+
+    private fun notifyDelivery(gift: GiftDelivery) {
+        gift.recipient.sendMessage(Component.text("Тебе подарок от Тайного Санты!", NamedTextColor.GREEN))
+        val message = if (gift.points > 0) "Твой подарок дошёл! +${gift.points} к рейтингу." else "Твой подарок дошёл!"
+        Bukkit.getPlayer(gift.donor)?.sendMessage(Component.text(message, NamedTextColor.GREEN))
     }
 
     private fun expireWaiting(now: Instant): Boolean = try {
@@ -109,5 +229,17 @@ internal class GiftDeliveryListener(
     } catch (exception: Exception) {
         logger.log(Level.SEVERE, "Не удалось вернуть подарки игроку ${player.name}", exception)
         exception !is SQLException
+    }
+
+    private fun formatShortDuration(duration: Duration): String {
+        val totalSeconds = duration.seconds.coerceAtLeast(0)
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+        return when {
+            hours > 0 -> "${hours}ч ${minutes}м"
+            minutes > 0 -> "${minutes}м ${seconds}с"
+            else -> "${seconds}с"
+        }
     }
 }
