@@ -43,9 +43,13 @@ class JTNYPlugin : JavaPlugin() {
             require(material != null && material.isBlock && !material.isAir) { "Некорректный блок ёлки: $entry" }
             material
         }.toSet()
+        val timeZone = ZoneId.of(checkNotNull(config.getString("statistics-time-zone")))
+        val rankTiers = config.getLongList("rank-tiers").also { tiers ->
+            require(tiers.all { it > 0L }) { "rank-tiers должен содержать только положительные пороги" }
+        }.distinct().sorted()
         val online = OnlineStatistics(
             dataFolder.toPath().resolve("online.yml"),
-            ZoneId.of(checkNotNull(config.getString("statistics-time-zone"))),
+            timeZone,
         )
         val source = openDatabase()
         database = source
@@ -56,8 +60,9 @@ class JTNYPlugin : JavaPlugin() {
             Duration.ofHours(config.getLong("gift-lifetime-hours", 72)),
             settings,
             values,
+            timeZone,
         )
-        val tree = GiftTreeListener(santa, treeBlocks)
+        val tree = GiftTreeListener(santa, treeBlocks, rankTiers)
         val delivery = GiftDeliveryListener(santa, settings, online, logger)
         val command = JTNYCommand(santa, logger)
         server.pluginManager.registerEvents(GiftAnvilListener(santa, NamespacedKey(this, "score_preview"), logger), this)
