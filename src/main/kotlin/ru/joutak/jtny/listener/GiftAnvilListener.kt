@@ -153,7 +153,7 @@ internal class GiftAnvilListener(
         if (estimate.dailyBonus > 0) {
             add(
                 Component.text(
-                    "Включая +${estimate.dailyBonus} за активный день (${estimate.bonusDayNumber}/${estimate.maxBonusDays})",
+                    "Включая +${estimate.dailyBonus} бонусом за подарок сегодня",
                     NamedTextColor.GOLD,
                 ).decoration(TextDecoration.ITALIC, false),
             )

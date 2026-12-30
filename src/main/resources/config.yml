@@ -14,8 +14,3 @@ delivery:
   solo-recipient-cooldown-hours: 12
   min-recipient-cooldown-hours: 2
 statistics-time-zone: Europe/Moscow
-rank-tiers:
-  - 30
-  - 100
-  - 250
-  - 450
