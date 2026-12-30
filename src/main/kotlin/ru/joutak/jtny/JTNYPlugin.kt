@@ -43,9 +43,10 @@ class JTNYPlugin : JavaPlugin() {
             require(material != null && material.isBlock && !material.isAir) { "Некорректный блок ёлки: $entry" }
             material
         }.toSet()
+        val timeZone = ZoneId.of(checkNotNull(config.getString("statistics-time-zone")))
         val online = OnlineStatistics(
             dataFolder.toPath().resolve("online.yml"),
-            ZoneId.of(checkNotNull(config.getString("statistics-time-zone"))),
+            timeZone,
         )
         val source = openDatabase()
         database = source
@@ -59,7 +60,7 @@ class JTNYPlugin : JavaPlugin() {
         )
         val tree = GiftTreeListener(santa, treeBlocks)
         val delivery = GiftDeliveryListener(santa, settings, online, logger)
-        val command = JTNYCommand(santa, logger)
+        val command = JTNYCommand(santa, delivery, online, timeZone, logger)
         server.pluginManager.registerEvents(GiftAnvilListener(santa, NamespacedKey(this, "score_preview"), logger), this)
         server.pluginManager.registerEvents(tree, this)
         server.pluginManager.registerEvents(delivery, this)
