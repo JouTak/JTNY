@@ -18,6 +18,10 @@ internal data class Gift(
     val blockReason: BlockReason? = null,
     val points: Long? = null,
     val commonPoints: Long = 0,
+    val commonCentis: Long = 0,
+    val rawCentis: Long = 0,
+    val creditedCentis: Long = 0,
+    val dailyBonus: Long = 0,
     val valueVersion: Int? = null,
     val pointBreakdown: String? = null,
 )
