@@ -26,7 +26,9 @@ import org.bukkit.scheduler.BukkitRunnable
 import org.bukkit.scheduler.BukkitTask
 import org.bukkit.util.Transformation
 import org.joml.Quaternionf
+import ru.joutak.jtny.santa.GiftEstimate
 import ru.joutak.jtny.santa.SantaManager
+import java.util.UUID
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.math.PI
@@ -42,7 +44,7 @@ internal class GiftAnvilListener(
     fun onAnvilPrepare(event: PrepareAnvilEvent) {
         val result = event.result ?: return
         val bundle = if (santa.running) giftBundle(event.view, result) else null
-        val points = bundle?.let {
+        val estimate = bundle?.let {
             try {
                 santa.estimateGift(event.view.player.uniqueId, it)
             } catch (exception: Exception) {
@@ -50,11 +52,21 @@ internal class GiftAnvilListener(
                 null
             }
         }
-        val preview = updatePreview(result, points)
+        val preview = updatePreview(result, estimate)
         if (preview !== result) event.result = preview
     }
 
-    private val animations = mutableMapOf<Triple<Int, Int, Int>, Pair<BukkitTask, ItemDisplay>>()
+    private data class AnvilKey(val world: UUID, val x: Int, val y: Int, val z: Int)
+
+    private val animations = mutableMapOf<AnvilKey, Pair<BukkitTask, ItemDisplay>>()
+
+    fun cleanup() {
+        for ((task, display) in animations.values) {
+            task.cancel()
+            if (display.isValid) display.remove()
+        }
+        animations.clear()
+    }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun onAnvilClick(event: InventoryClickEvent) {
@@ -100,10 +112,12 @@ internal class GiftAnvilListener(
             player.sendMessage(Component.text("Подарок ещё отправляется.", NamedTextColor.YELLOW))
             return
         }
-        val message = if (reservation.estimate > 0) {
-            "Подарок отправлен! Примерно +${reservation.estimate} к рейтингу."
-        } else {
-            "Подарок отправлен!"
+        val estimate = reservation.estimate
+        val message = when {
+            estimate.points > 0 && estimate.dailyBonus > 0 ->
+                "Подарок отправлен! Примерно +${estimate.points} к рейтингу (включая +${estimate.dailyBonus} за активный день)."
+            estimate.points > 0 -> "Подарок отправлен! Примерно +${estimate.points} к рейтингу."
+            else -> "Подарок отправлен!"
         }
         player.sendMessage(Component.text(message, NamedTextColor.GREEN))
 
@@ -123,7 +137,7 @@ internal class GiftAnvilListener(
 
             val blockLoc = anvilBlock.location.toBlockLocation()
 
-            val id = Triple(blockLoc.blockX, blockLoc.blockY, blockLoc.blockZ)
+            val id = AnvilKey(blockLoc.world.uid, blockLoc.blockX, blockLoc.blockY, blockLoc.blockZ)
 
             val previous = animations.remove(id)
 
@@ -147,15 +161,13 @@ internal class GiftAnvilListener(
         val item = ItemStack(type, 1)
 
         santa.getBundleCMDid(item.type)?.let { cmd ->
-            item.itemMeta = item.itemMeta.apply {
-                setCustomModelData(cmd)
-            }
+            item.editMeta { it.setCustomModelData(cmd) }
         }
 
         return item
     }
 
-    private fun playSendAnimation(_display: ItemDisplay, _id: Triple<Int, Int, Int>) = object : BukkitRunnable() {
+    private fun playSendAnimation(_display: ItemDisplay, _id: AnvilKey) = object : BukkitRunnable() {
 
         val display = _display
 
@@ -166,6 +178,11 @@ internal class GiftAnvilListener(
         var tick = 8 * 20L
 
         override fun run() {
+            if (!display.isValid || display.isDead) {
+                cancel()
+                animations.remove(id)
+                return
+            }
             if (tick <= 0) {
                 cancel()
 
@@ -198,6 +215,7 @@ internal class GiftAnvilListener(
     }
 
     private fun animationEnd(display: ItemDisplay) {
+        if (!display.isValid) return
         display.world.spawnParticle(
             Particle.PORTAL,
             display.location,
@@ -229,28 +247,100 @@ internal class GiftAnvilListener(
         return bundle.takeIf { bundleMeta.hasItems() && resultMeta.items == bundleMeta.items && name != bundleMeta.customName() }
     }
 
-    private fun updatePreview(item: ItemStack, points: Long?): ItemStack {
+    private fun updatePreview(item: ItemStack, estimate: GiftEstimate?): ItemStack {
         val meta = item.itemMeta ?: return item
         val data = meta.persistentDataContainer
-        val previous = data.get(previewKey, PersistentDataType.LONG)
-        if (previous == points) return item
-
-        santa.getBundleCMDid(item.type)?.let { cmd ->
-            meta.setCustomModelData(cmd)
+        val encoded = estimate?.let(::encodePreview)
+        val previousString = if (data.has(previewKey, PersistentDataType.STRING)) {
+            data.get(previewKey, PersistentDataType.STRING)
+        } else {
+            null
         }
+        val previousLegacy = if (previousString == null && data.has(previewKey, PersistentDataType.LONG)) {
+            data.get(previewKey, PersistentDataType.LONG)
+        } else {
+            null
+        }
+        if (previousLegacy == null && previousString == encoded) return item
 
         val lore = meta.lore().orEmpty().toMutableList()
-        if (previous != null) lore.remove(previewLine(previous))
-        if (points == null) {
+        if (previousLegacy != null) {
+            lore.remove(legacyPreviewLine(previousLegacy))
+        }
+        previousString?.let(::decodePreview)?.let { old ->
+            for (line in previewLines(old)) lore.remove(line)
+        }
+        val expectedCmd = santa.getBundleCMDid(item.type)
+        if (estimate == null) {
             data.remove(previewKey)
+            if (expectedCmd != null && meta.hasCustomModelData() && meta.customModelData == expectedCmd) {
+                meta.setCustomModelData(null)
+            }
         } else {
-            lore.add(previewLine(points))
-            data.set(previewKey, PersistentDataType.LONG, points)
+            lore.addAll(previewLines(estimate))
+            data.set(previewKey, PersistentDataType.STRING, encoded!!)
+            if (expectedCmd != null) {
+                meta.setCustomModelData(expectedCmd)
+            }
         }
         meta.lore(lore.takeIf { it.isNotEmpty() })
         return item.clone().apply { itemMeta = meta }
     }
 
-    private fun previewLine(points: Long): Component =
+    private fun previewLines(estimate: GiftEstimate): List<Component> = buildList {
+        val summary = when {
+            estimate.points > 0 -> "Примерно +${estimate.points} к рейтингу"
+            estimate.saturated -> "Почти не даст очков (+0)"
+            else -> "Подарок слишком скромный (+0)"
+        }
+        add(Component.text(summary, NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false))
+        if (estimate.dailyBonus > 0) {
+            add(
+                Component.text(
+                    "Включая +${estimate.dailyBonus} бонусом за подарок сегодня",
+                    NamedTextColor.GOLD,
+                ).decoration(TextDecoration.ITALIC, false),
+            )
+        }
+        if (estimate.pacingReduced) {
+            add(
+                Component.text(
+                    "Сегодня уже много очков — завтра даст больше",
+                    NamedTextColor.YELLOW,
+                ).decoration(TextDecoration.ITALIC, false),
+            )
+        } else if (estimate.saturated) {
+            add(
+                Component.text(
+                    "Таких вещей уже было много — попробуй новое",
+                    NamedTextColor.YELLOW,
+                ).decoration(TextDecoration.ITALIC, false),
+            )
+        }
+    }
+
+    private fun legacyPreviewLine(points: Long): Component =
         Component.text("Примерно +$points к рейтингу", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false)
+
+    private fun encodePreview(estimate: GiftEstimate): String = listOf(
+        estimate.points,
+        estimate.dailyBonus,
+        estimate.bonusDayNumber,
+        estimate.maxBonusDays,
+        if (estimate.pacingReduced) 1 else 0,
+        if (estimate.saturated) 1 else 0,
+    ).joinToString("|")
+
+    private fun decodePreview(encoded: String): GiftEstimate? {
+        val parts = encoded.split('|')
+        if (parts.size != 6) return null
+        return GiftEstimate(
+            points = parts[0].toLongOrNull() ?: return null,
+            dailyBonus = parts[1].toLongOrNull() ?: return null,
+            bonusDayNumber = parts[2].toIntOrNull() ?: return null,
+            maxBonusDays = parts[3].toIntOrNull() ?: return null,
+            pacingReduced = parts[4] == "1",
+            saturated = parts[5] == "1",
+        )
+    }
 }

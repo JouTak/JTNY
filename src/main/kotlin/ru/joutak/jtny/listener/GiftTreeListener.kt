@@ -1,6 +1,7 @@
 package ru.joutak.jtny.listener
 
 import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.JoinConfiguration
 import net.kyori.adventure.text.format.NamedTextColor
 import org.bukkit.GameMode
 import org.bukkit.Material
@@ -15,8 +16,12 @@ import ru.joutak.jtny.santa.SantaManager
 
 internal class GiftTreeListener(
     private val santa: SantaManager,
-    private val treeBlocks: Set<Material>,
+    private var treeBlocks: Set<Material>,
 ) : Listener {
+    fun updateSettings(treeBlocks: Set<Material>) {
+        this.treeBlocks = treeBlocks
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST)
     fun onTreeClick(event: PlayerInteractEvent) {
         if (event.action != Action.RIGHT_CLICK_BLOCK || event.player.gameMode == GameMode.SPECTATOR || event.player.isDead) return
@@ -28,7 +33,17 @@ internal class GiftTreeListener(
         if (event.hand != EquipmentSlot.HAND) return
 
         val rank = santa.rank(event.player.uniqueId)
-        val message = if (rank == null) "У тебя пока нет очков." else "Место в рейтинге #${rank.place} · ${rank.points} оч."
-        event.player.sendMessage(Component.text(message, NamedTextColor.GOLD))
+        val message = if (rank == null) {
+            Component.text("У тебя пока нет очков.", NamedTextColor.GOLD)
+        } else {
+            val lines = buildList {
+                add(Component.text("Место в рейтинге #${rank.place} · ${rank.points} оч.", NamedTextColor.GOLD))
+                if (rank.bonusPoints > 0) {
+                    add(Component.text("Из них +${rank.bonusPoints} оч. бонусом за подарки в разные дни", NamedTextColor.GRAY))
+                }
+            }
+            Component.join(JoinConfiguration.newlines(), lines)
+        }
+        event.player.sendMessage(message)
     }
 }
