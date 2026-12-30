@@ -21,11 +21,15 @@ import java.util.logging.Logger
 
 internal class GiftDeliveryListener(
     private val santa: SantaManager,
-    private val settings: DeliverySettings,
+    private var settings: DeliverySettings,
     private val online: OnlineStatistics,
     private val logger: Logger,
 ) : Listener {
     private val joined = mutableMapOf<UUID, Instant>()
+
+    fun updateSettings(settings: DeliverySettings) {
+        this.settings = settings
+    }
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onJoin(event: PlayerJoinEvent) {

@@ -15,9 +15,13 @@ import ru.joutak.jtny.santa.SantaManager
 
 internal class GiftTreeListener(
     private val santa: SantaManager,
-    private val treeBlocks: Set<Material>,
-    private val rankTiers: List<Long> = emptyList(),
+    private var treeBlocks: Set<Material>,
+    private var rankTiers: List<Long> = emptyList(),
 ) : Listener {
+    fun updateSettings(treeBlocks: Set<Material>, rankTiers: List<Long>) {
+        this.treeBlocks = treeBlocks
+        this.rankTiers = rankTiers
+    }
     @EventHandler(priority = EventPriority.HIGHEST)
     fun onTreeClick(event: PlayerInteractEvent) {
         if (event.action != Action.RIGHT_CLICK_BLOCK || event.player.gameMode == GameMode.SPECTATOR || event.player.isDead) return

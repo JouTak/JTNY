@@ -13,7 +13,7 @@
 1. Положи `JTNY.jar` в `plugins`, а `config/values.yml` из репозитория — в `plugins/JTNY/`.
 2. Заполни `database.jdbcUrl`, `database.username` и `database.password` в `plugins/JTNY/config.yml`. За основу можно взять `src/main/resources/config.yml`. Плагин сам создаст таблицы в MariaDB.
 3. Посмотри по очереди на противоположные углы ёлки и выполни `/jtny settree pos1` и `/jtny settree pos2`. Для одного блока есть `/jtny settree`. Если нужны только определённые блоки области, перечисли их в `tree-blocks`.
-4. Запусти ивент командой `/jtny start`. Команда `/jtny stop` завершает ивент и ставит невручённые подарки на возврат.
+4. Запусти ивент командой `/jtny start`. Команда `/jtny stop` завершает ивент и ставит невручённые подарки на возврат. Команда `/jtny reload` на лету перечитывает `config.yml` и `values.yml` без остановки ивента (при ошибке старые настройки сохраняются). Для тонкой подстройки интервалов в `config.yml` вместо `*-hours` можно указать `pair-cooldown-minutes`, `delivery.min-recipient-cooldown-minutes` и `delivery.solo-recipient-cooldown-minutes`.
 
 Для команд нужно право `joutak.newyear.admin`.
 

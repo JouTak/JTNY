@@ -30,11 +30,11 @@ internal data class GiftRank(val place: Int, val points: Long, val bonusDays: In
 internal class SantaManager(
     private val store: SantaStore,
     private val receiptKey: NamespacedKey,
-    private val pairCooldown: Duration,
-    private val giftLifetime: Duration,
-    private val delivery: DeliverySettings,
-    private val values: GiftValues,
-    private val timeZone: ZoneId = ZoneId.systemDefault(),
+    private var pairCooldown: Duration,
+    private var giftLifetime: Duration,
+    private var delivery: DeliverySettings,
+    private var values: GiftValues,
+    private var timeZone: ZoneId = ZoneId.systemDefault(),
 ) {
     private data class Candidate(
         val player: Player,
@@ -56,6 +56,23 @@ internal class SantaManager(
 
     val running: Boolean
         get() = state.running
+
+    fun updateSettings(
+        pairCooldown: Duration,
+        giftLifetime: Duration,
+        delivery: DeliverySettings,
+        values: GiftValues,
+        timeZone: ZoneId,
+    ) {
+        require(!pairCooldown.isNegative) { "pair-cooldown должен быть не меньше нуля" }
+        require(!giftLifetime.isNegative && !giftLifetime.isZero) { "gift-lifetime-hours должен быть больше нуля" }
+        this.pairCooldown = pairCooldown
+        this.giftLifetime = giftLifetime
+        this.delivery = delivery
+        this.values = values
+        this.timeZone = timeZone
+        valuedBundles.clear()
+    }
 
     private fun refresh() {
         if (!needsReload) return

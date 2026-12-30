@@ -223,4 +223,25 @@ class GiftScoringTest {
         }
         assertTrue(vasyaPicked in 70..130, "Expected ~50/50 split between donors, got vasya=$vasyaPicked petya=$petyaPicked")
     }
+
+    @Test
+    fun midEventRuleAdjustmentPreservesPriorHistoryAndAppliesNewPacing() {
+        val initialEngine = testEngine(
+            daily = DailyPacing(fullPoints = 100, divisor = 4, bonusPoints = 25, bonusMinPoints = 8, maxBonusDays = 3),
+        )
+        val (beforePoints, history) = deliverAll(
+            initialEngine,
+            listOf(day1 to mapOf("netherite" to 120L)),
+        )
+        assertTrue(beforePoints > 0L)
+
+        // Admin hot-reloads higher daily cap mid-event without stopping
+        val tunedEngine = testEngine(
+            daily = DailyPacing(fullPoints = 220, divisor = 2, bonusPoints = 25, bonusMinPoints = 8, maxBonusDays = 3),
+        )
+        val nextOnSameDay = tunedEngine.assessDelivery(history, mapOf("diamonds" to 60L), day1)
+        assertEquals(0L, nextOnSameDay.daily.bonusAwarded, "Already-earned daily bonus must not trigger twice after reload")
+        assertFalse(nextOnSameDay.daily.pacingReduced, "Raised daily cap should immediately relieve pacing on same day")
+        assertTrue(nextOnSameDay.points >= 40L, "New gift should get full points under updated daily cap, got ${nextOnSameDay.points}")
+    }
 }
