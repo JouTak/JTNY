@@ -15,7 +15,11 @@ import java.util.UUID
 import java.util.logging.Level
 import java.util.logging.Logger
 
-internal class JTNYCommand(private val santa: SantaManager, private val logger: Logger) {
+internal class JTNYCommand(
+    private val santa: SantaManager,
+    private val reload: () -> String,
+    private val logger: Logger,
+) {
     private enum class TreeSelection { SINGLE, FIRST, SECOND }
 
     private val firstCorners = mutableMapOf<UUID, TreeBlock>()
@@ -25,6 +29,7 @@ internal class JTNYCommand(private val santa: SantaManager, private val logger: 
             .requires { it.sender.hasPermission("joutak.newyear.admin") }
             .then(Commands.literal("start").executes { update(it.source.sender, true) })
             .then(Commands.literal("stop").executes { update(it.source.sender, false) })
+            .then(Commands.literal("reload").executes { reloadSettings(it.source.sender) })
             .then(
                 Commands.literal("settree")
                     .executes { setTree(it.source.sender, TreeSelection.SINGLE) }
@@ -32,6 +37,19 @@ internal class JTNYCommand(private val santa: SantaManager, private val logger: 
                     .then(Commands.literal("pos2").executes { setTree(it.source.sender, TreeSelection.SECOND) }),
             )
             .build()
+
+    private fun reloadSettings(sender: CommandSender): Int {
+        val message = try {
+            reload()
+        } catch (exception: Exception) {
+            logger.log(Level.SEVERE, "Не удалось перезагрузить настройки JTNY", exception)
+            val reason = exception.message?.takeIf { it.isNotBlank() } ?: "подробности в логах сервера"
+            sender.sendMessage(Component.text("Перезагрузка отклонена, старые настройки сохранены: $reason", NamedTextColor.RED))
+            return 0
+        }
+        sender.sendMessage(Component.text(message, NamedTextColor.GREEN))
+        return SINGLE_SUCCESS
+    }
 
     private fun setTree(sender: CommandSender, selection: TreeSelection): Int {
         val player = sender as? Player

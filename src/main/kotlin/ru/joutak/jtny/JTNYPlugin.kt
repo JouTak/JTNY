@@ -5,6 +5,7 @@ import com.zaxxer.hikari.HikariDataSource
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
+import org.bukkit.configuration.ConfigurationSection
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.plugin.java.JavaPlugin
 import ru.joutak.jtny.command.JTNYCommand
@@ -20,46 +21,55 @@ import java.time.Duration
 import java.time.ZoneId
 
 class JTNYPlugin : JavaPlugin() {
+    private data class RuntimeSettings(
+        val pairCooldown: Duration,
+        val giftLifetime: Duration,
+        val delivery: DeliverySettings,
+        val values: GiftValues,
+        val treeBlocks: Set<Material>,
+        val rankTiers: List<Long>,
+        val timeZone: ZoneId,
+    )
+
     private var database: HikariDataSource? = null
 
     override fun onEnable() {
         saveDefaultConfig()
-        val catalog = dataFolder.resolve("values.yml")
-        require(catalog.isFile) { "Добавь values.yml в папку JTNY" }
-        val values = GiftValues(YamlConfiguration().apply { load(catalog) })
-        val settings = DeliverySettings(
-            minSession = Duration.ofMinutes(config.getLong("delivery.min-session-minutes")),
-            maxIdle = Duration.ofMinutes(config.getLong("delivery.max-idle-minutes")),
-            minGap = Duration.ofMinutes(config.getLong("delivery.min-gap-minutes")),
-            maxGap = Duration.ofMinutes(config.getLong("delivery.max-gap-minutes")),
-            spread = Duration.ofHours(config.getLong("delivery.spread-hours")),
-            soloCooldown = Duration.ofHours(config.getLong("delivery.solo-recipient-cooldown-hours")),
-            minRecipientCooldown = Duration.ofHours(config.getLong("delivery.min-recipient-cooldown-hours")),
-        )
-        val configuredBlocks = config.get("tree-blocks", emptyList<String>())
-        require(configuredBlocks is List<*>) { "tree-blocks должен содержать список материалов" }
-        val treeBlocks = configuredBlocks.map { entry ->
-            val material = (entry as? String)?.let { Material.matchMaterial(it) }
-            require(material != null && material.isBlock && !material.isAir) { "Некорректный блок ёлки: $entry" }
-            material
-        }.toSet()
+        val loaded = loadRuntimeSettings(config)
         val online = OnlineStatistics(
             dataFolder.toPath().resolve("online.yml"),
-            ZoneId.of(checkNotNull(config.getString("statistics-time-zone"))),
+            loaded.timeZone,
         )
         val source = openDatabase()
         database = source
         val santa = SantaManager(
             SantaStore(source),
             NamespacedKey(this, "santa_receipt"),
-            Duration.ofHours(config.getLong("pair-cooldown-hours", 24)),
-            Duration.ofHours(config.getLong("gift-lifetime-hours", 72)),
-            settings,
-            values,
+            loaded.pairCooldown,
+            loaded.giftLifetime,
+            loaded.delivery,
+            loaded.values,
+            loaded.timeZone,
         )
-        val tree = GiftTreeListener(santa, treeBlocks)
-        val delivery = GiftDeliveryListener(santa, settings, online, logger)
-        val command = JTNYCommand(santa, logger)
+        val tree = GiftTreeListener(santa, loaded.treeBlocks, loaded.rankTiers)
+        val delivery = GiftDeliveryListener(santa, loaded.delivery, online, logger)
+        val command = JTNYCommand(
+            santa = santa,
+            reload = {
+                val configFile = dataFolder.resolve("config.yml")
+                val freshConfig = YamlConfiguration().apply {
+                    load(configFile)
+                    config.defaults?.let(::setDefaults)
+                }
+                val updated = loadRuntimeSettings(freshConfig)
+                santa.updateSettings(updated.pairCooldown, updated.giftLifetime, updated.delivery, updated.values, updated.timeZone)
+                delivery.updateSettings(updated.delivery)
+                tree.updateSettings(updated.treeBlocks, updated.rankTiers)
+                reloadConfig()
+                "Настройки и values.yml (v${updated.values.version}) перезагружены без остановки ивента."
+            },
+            logger = logger,
+        )
         server.pluginManager.registerEvents(GiftAnvilListener(santa, NamespacedKey(this, "score_preview"), logger), this)
         server.pluginManager.registerEvents(tree, this)
         server.pluginManager.registerEvents(delivery, this)
@@ -73,6 +83,52 @@ class JTNYPlugin : JavaPlugin() {
 
     override fun onDisable() {
         database?.close()
+    }
+
+    private fun loadRuntimeSettings(source: ConfigurationSection): RuntimeSettings {
+        val catalog = dataFolder.resolve("values.yml")
+        require(catalog.isFile) { "Добавь values.yml в папку JTNY" }
+        val values = GiftValues(YamlConfiguration().apply { load(catalog) })
+        val settings = DeliverySettings(
+            minSession = Duration.ofMinutes(source.getLong("delivery.min-session-minutes")),
+            maxIdle = Duration.ofMinutes(source.getLong("delivery.max-idle-minutes")),
+            minGap = Duration.ofMinutes(source.getLong("delivery.min-gap-minutes")),
+            maxGap = Duration.ofMinutes(source.getLong("delivery.max-gap-minutes")),
+            spread = Duration.ofHours(source.getLong("delivery.spread-hours")),
+            soloCooldown = readDuration(source, "delivery.solo-recipient-cooldown-minutes", "delivery.solo-recipient-cooldown-hours"),
+            minRecipientCooldown = readDuration(source, "delivery.min-recipient-cooldown-minutes", "delivery.min-recipient-cooldown-hours"),
+        )
+        val configuredBlocks = source.get("tree-blocks", emptyList<String>())
+        require(configuredBlocks is List<*>) { "tree-blocks должен содержать список материалов" }
+        val treeBlocks = configuredBlocks.map { entry ->
+            val material = (entry as? String)?.let { Material.matchMaterial(it) }
+            require(material != null && material.isBlock && !material.isAir) { "Некорректный блок ёлки: $entry" }
+            material
+        }.toSet()
+        val timeZone = ZoneId.of(checkNotNull(source.getString("statistics-time-zone")))
+        val rankTiers = source.getLongList("rank-tiers").also { tiers ->
+            require(tiers.all { it > 0L }) { "rank-tiers должен содержать только положительные пороги" }
+        }.distinct().sorted()
+        return RuntimeSettings(
+            pairCooldown = readDuration(source, "pair-cooldown-minutes", "pair-cooldown-hours", defaultHours = 24),
+            giftLifetime = Duration.ofHours(source.getLong("gift-lifetime-hours", 72)),
+            delivery = settings,
+            values = values,
+            treeBlocks = treeBlocks,
+            rankTiers = rankTiers,
+            timeZone = timeZone,
+        )
+    }
+
+    private fun readDuration(
+        source: ConfigurationSection,
+        minutesPath: String,
+        hoursPath: String,
+        defaultHours: Long = 0,
+    ): Duration = if (source.contains(minutesPath)) {
+        Duration.ofMinutes(source.getLong(minutesPath))
+    } else {
+        Duration.ofHours(source.getLong(hoursPath, defaultHours))
     }
 
     private fun openDatabase(): HikariDataSource {

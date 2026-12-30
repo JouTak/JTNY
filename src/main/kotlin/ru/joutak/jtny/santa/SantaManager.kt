@@ -9,19 +9,32 @@ import org.bukkit.persistence.PersistentDataType
 import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
+import kotlin.random.Random
 
-internal data class GiftReservation(val id: UUID, val estimate: Long)
-internal data class GiftDelivery(val recipient: Player, val donor: UUID, val points: Long)
-internal data class GiftRank(val place: Int, val points: Long)
+internal data class GiftEstimate(
+    val points: Long,
+    val dailyBonus: Long = 0,
+    val bonusDayNumber: Int = 0,
+    val maxBonusDays: Int = 0,
+    val pacingReduced: Boolean = false,
+    val saturated: Boolean = false,
+)
+
+internal data class GiftReservation(val id: UUID, val estimate: GiftEstimate)
+internal data class GiftDelivery(val recipient: Player, val donor: UUID, val points: Long, val dailyBonus: Long = 0)
+internal data class GiftRank(val place: Int, val points: Long, val bonusDays: Int = 0, val maxBonusDays: Int = 0)
 
 internal class SantaManager(
     private val store: SantaStore,
     private val receiptKey: NamespacedKey,
-    private val pairCooldown: Duration,
-    private val giftLifetime: Duration,
-    private val delivery: DeliverySettings,
-    private val values: GiftValues,
+    private var pairCooldown: Duration,
+    private var giftLifetime: Duration,
+    private var delivery: DeliverySettings,
+    private var values: GiftValues,
+    private var timeZone: ZoneId = ZoneId.systemDefault(),
 ) {
     private data class Candidate(
         val player: Player,
@@ -43,6 +56,23 @@ internal class SantaManager(
 
     val running: Boolean
         get() = state.running
+
+    fun updateSettings(
+        pairCooldown: Duration,
+        giftLifetime: Duration,
+        delivery: DeliverySettings,
+        values: GiftValues,
+        timeZone: ZoneId,
+    ) {
+        require(!pairCooldown.isNegative) { "pair-cooldown должен быть не меньше нуля" }
+        require(!giftLifetime.isNegative && !giftLifetime.isZero) { "gift-lifetime-hours должен быть больше нуля" }
+        this.pairCooldown = pairCooldown
+        this.giftLifetime = giftLifetime
+        this.delivery = delivery
+        this.values = values
+        this.timeZone = timeZone
+        valuedBundles.clear()
+    }
 
     private fun refresh() {
         if (!needsReload) return
@@ -74,32 +104,39 @@ internal class SantaManager(
 
     fun isTree(block: Block): Boolean = state.tree?.contains(block) == true
 
-    fun estimateGift(donor: UUID, bundle: ItemStack): Long = estimate(donor, values.quantities(bundle))
+    fun estimateGift(donor: UUID, bundle: ItemStack, now: Instant = Instant.now()): GiftEstimate =
+        estimateQuantities(donor, values.quantities(bundle), now).toEstimate(values.daily.maxBonusDays)
 
     fun rank(player: UUID): GiftRank? {
-        val scores = state.gifts.values.asSequence()
-            .filter { it.status == GiftStatus.DELIVERED }
+        val delivered = state.gifts.values.filter { it.status == GiftStatus.DELIVERED }
+        val scores = delivered.asSequence()
             .groupingBy { it.donor }
             .fold(0L) { total, gift -> total + checkNotNull(gift.points) }
         val points = scores[player] ?: 0L
         if (points == 0L) return null
-        return GiftRank(1 + scores.values.count { it > points }, points)
+        val bonusDays = delivered.asSequence()
+            .filter { it.donor == player && it.dailyBonus > 0L }
+            .map { giftDay(it, it.deliveredAt ?: Instant.EPOCH) }
+            .toSet()
+            .size
+        return GiftRank(1 + scores.values.count { it > points }, points, bonusDays, values.daily.maxBonusDays)
     }
 
     fun prepareGift(player: Player, bundle: ItemStack): GiftReservation {
         refresh()
         check(running) { "Тайный Санта остановлен" }
         recoverTransfer(player)
+        val now = Instant.now()
         val gift = Gift(
             id = UUID.randomUUID(),
             donor = player.uniqueId,
             sentAt = null,
             bundle = bundle.serializeAsBytes(),
             status = GiftStatus.ACCEPTING,
-            transferAt = Instant.now(),
+            transferAt = now,
         )
         val quantities = values.quantities(bundle)
-        val estimate = estimate(player.uniqueId, quantities)
+        val estimate = estimateQuantities(player.uniqueId, quantities, now).toEstimate(values.daily.maxBonusDays)
         prepareTransfer(player, gift)
         valuedBundles[gift.id] = quantities
         return GiftReservation(gift.id, estimate)
@@ -162,7 +199,7 @@ internal class SantaManager(
 
         val fewestReceived = eligible.minOf { it.received }
         val candidate = eligible.filter { it.received == fewestReceived }.random()
-        val gift = candidate.gifts.random()
+        val gift = pickGiftForDelivery(candidate.gifts)
         val remaining = eligible.asSequence().flatMap { it.gifts.asSequence() }.map { it.id }.toSet().size - 1
         val nextDelivery = now.plus(delivery.gap(remaining))
         val completed = handOver(
@@ -175,7 +212,7 @@ internal class SantaManager(
             ),
             nextDelivery,
         )
-        return GiftDelivery(candidate.player, completed.donor, checkNotNull(completed.points))
+        return GiftDelivery(candidate.player, completed.donor, checkNotNull(completed.points), completed.dailyBonus)
     }
 
     fun expireWaiting(now: Instant = Instant.now()) {
@@ -334,16 +371,20 @@ internal class SantaManager(
                 gift.copy(status = status, sentAt = time, returnReason = reason)
             }
             GiftStatus.DELIVERING -> {
-                val delivered = deliveredBy(gift.donor)
-                val score = values.score(totals(delivered), quantities(gift), delivered.sumOf { it.commonPoints })
+                val delivered = deliveredBy(gift.donor).map(::toHistory)
+                val assessment = values.assessDelivery(delivered, quantities(gift), giftDay(gift, time))
                 gift.copy(
                     status = GiftStatus.DELIVERED,
                     deliveredAt = time,
                     returnReason = null,
-                    points = score.points,
-                    commonPoints = score.commonPoints,
+                    points = assessment.points,
+                    commonPoints = assessment.score.commonCentis / POINT_SCALE,
+                    commonCentis = assessment.score.commonCentis,
+                    rawCentis = assessment.score.centis,
+                    creditedCentis = assessment.daily.creditedCentis,
+                    dailyBonus = assessment.daily.bonusAwarded,
                     valueVersion = values.version,
-                    pointBreakdown = score.breakdown(),
+                    pointBreakdown = assessment.score.breakdown(assessment.daily),
                 )
             }
             GiftStatus.RETURNING -> gift.copy(status = GiftStatus.RETURNED, returnedAt = time)
@@ -354,28 +395,29 @@ internal class SantaManager(
         return settled
     }
 
-    private fun estimate(donor: UUID, offered: Map<String, Long>): Long {
-        val delivered = deliveredBy(donor)
-        val before = totals(delivered)
-        val used = delivered.sumOf { it.commonPoints }
-        val waiting = totals(state.gifts.values.filter {
-            it.donor == donor && (it.status == GiftStatus.QUEUED || it.status == GiftStatus.DELIVERING)
-        })
-        val reserved = values.score(before, waiting, used)
-        waiting.forEach { (family, units) -> before.merge(family, units) { current, added -> Math.addExact(current, added) } }
-        return values.score(before, offered, used + reserved.commonPoints).points
+    private fun estimateQuantities(donor: UUID, offered: Map<String, Long>, now: Instant): GiftAssessment {
+        val delivered = deliveredBy(donor).map(::toHistory)
+        val pending = state.gifts.values
+            .filter { it.donor == donor && (it.status == GiftStatus.QUEUED || it.status == GiftStatus.DELIVERING) }
+            .sortedBy { it.sentAt ?: it.transferAt ?: now }
+            .map { giftDay(it, now) to quantities(it) }
+        return values.estimate(delivered, pending, offered, now.atZone(timeZone).toLocalDate())
     }
 
     private fun deliveredBy(donor: UUID): List<Gift> =
         state.gifts.values.filter { it.donor == donor && it.status == GiftStatus.DELIVERED }
 
-    private fun totals(gifts: Collection<Gift>): MutableMap<String, Long> {
-        val totals = mutableMapOf<String, Long>()
-        for (gift in gifts) {
-            quantities(gift).forEach { (family, units) -> totals.merge(family, units) { current, added -> Math.addExact(current, added) } }
-        }
-        return totals
-    }
+    private fun toHistory(gift: Gift): DonorGiftHistory = DonorGiftHistory(
+        day = giftDay(gift, gift.deliveredAt ?: Instant.EPOCH),
+        quantities = quantities(gift),
+        commonCentis = gift.commonCentis,
+        rawCentis = gift.rawCentis,
+        creditedCentis = gift.creditedCentis,
+        dailyBonus = gift.dailyBonus,
+    )
+
+    private fun giftDay(gift: Gift, fallback: Instant): LocalDate =
+        (gift.sentAt ?: gift.deliveredAt ?: fallback).atZone(timeZone).toLocalDate()
 
     private fun quantities(gift: Gift): Map<String, Long> =
         valuedBundles.getOrPut(gift.id) { values.quantities(ItemStack.deserializeBytes(gift.bundle)) }
@@ -392,4 +434,19 @@ internal class SantaManager(
             throw exception
         }
     }
+}
+
+private fun GiftAssessment.toEstimate(maxBonusDays: Int): GiftEstimate = GiftEstimate(
+    points = points,
+    dailyBonus = daily.bonusAwarded,
+    bonusDayNumber = daily.bonusDayNumber,
+    maxBonusDays = maxBonusDays,
+    pacingReduced = daily.pacingReduced,
+    saturated = saturated,
+)
+
+internal fun pickGiftForDelivery(gifts: List<Gift>, random: Random = Random.Default): Gift {
+    val byDonor = gifts.groupBy { it.donor }
+    val donorGifts = byDonor.values.elementAt(random.nextInt(byDonor.size))
+    return donorGifts.minWith(compareBy<Gift>({ it.sentAt ?: Instant.EPOCH }, { it.id }))
 }

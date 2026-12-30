@@ -2,9 +2,16 @@ version: 1
 common-cap: 99
 player-heads:
   points-per-owner: 7
+  max-points: 21
 bulk:
   full-points: 11
   divisor: 4
+daily:
+  full-points: 75
+  divisor: 3
+  bonus-points: 15
+  bonus-min-points: 5
+  max-bonus-days: 3
 default:
   cap: 70
   half: 13

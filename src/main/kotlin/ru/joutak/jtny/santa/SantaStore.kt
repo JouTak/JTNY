@@ -59,6 +59,17 @@ internal class SantaStore(private val dataSource: DataSource) {
                     ) ENGINE=InnoDB
                     """.trimIndent(),
                 )
+                statement.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS jtny_gift_scores (
+                        gift_id CHAR(36) PRIMARY KEY,
+                        common_centis BIGINT NOT NULL DEFAULT 0,
+                        raw_centis BIGINT NOT NULL DEFAULT 0,
+                        credited_centis BIGINT NOT NULL DEFAULT 0,
+                        daily_bonus BIGINT NOT NULL DEFAULT 0
+                    ) ENGINE=InnoDB
+                    """.trimIndent(),
+                )
             }
         }
     }
@@ -82,7 +93,13 @@ internal class SantaStore(private val dataSource: DataSource) {
                     revision = row.getLong("revision"),
                 )
             }
-            val gifts = statement.executeQuery("SELECT * FROM jtny_gifts").use { rows ->
+            val gifts = statement.executeQuery(
+                """
+                SELECT g.*, s.common_centis, s.raw_centis, s.credited_centis, s.daily_bonus
+                FROM jtny_gifts g
+                LEFT JOIN jtny_gift_scores s ON s.gift_id = g.id
+                """.trimIndent(),
+            ).use { rows ->
                 buildMap {
                     while (rows.next()) {
                         val gift = readGift(rows)
@@ -117,7 +134,14 @@ internal class SantaStore(private val dataSource: DataSource) {
             if (statement.executeUpdate() != 1) throw SQLException("Состояние Тайного Санты изменилось в базе данных")
         }
         val changed = updated.gifts.values.filter { previous.gifts[it.id] != it }
-        if (changed.isNotEmpty()) writeGifts(connection, changed)
+        if (changed.isNotEmpty()) {
+            writeGifts(connection, changed)
+            val scored = changed.filter {
+                it.status == GiftStatus.DELIVERED ||
+                    it.commonCentis != 0L || it.rawCentis != 0L || it.creditedCentis != 0L || it.dailyBonus != 0L
+            }
+            if (scored.isNotEmpty()) writeGiftScores(connection, scored)
+        }
         updated.copy(revision = previous.revision + 1)
     }
 
@@ -126,7 +150,8 @@ internal class SantaStore(private val dataSource: DataSource) {
             """
             INSERT INTO jtny_gifts
                 (id, donor, sent_at, bundle, status, recipient, delivered_at, recipient_eligible_at,
-                 return_reason, returned_at, transfer_at, block_reason, points, common_points, value_version, point_breakdown)
+                 return_reason, returned_at, transfer_at, block_reason, points, common_points,
+                 value_version, point_breakdown)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE sent_at = VALUES(sent_at), status = VALUES(status), recipient = VALUES(recipient),
                 delivered_at = VALUES(delivered_at), recipient_eligible_at = VALUES(recipient_eligible_at),
@@ -159,24 +184,64 @@ internal class SantaStore(private val dataSource: DataSource) {
         }
     }
 
-    private fun readGift(row: ResultSet): Gift = Gift(
-        id = UUID.fromString(row.getString("id")),
-        donor = UUID.fromString(row.getString("donor")),
-        sentAt = row.getInstant("sent_at"),
-        bundle = row.getBytes("bundle"),
-        status = GiftStatus.valueOf(row.getString("status")),
-        recipient = row.getString("recipient")?.let(UUID::fromString),
-        deliveredAt = row.getInstant("delivered_at"),
-        recipientEligibleAt = row.getInstant("recipient_eligible_at"),
-        returnReason = row.getString("return_reason")?.let(ReturnReason::valueOf),
-        returnedAt = row.getInstant("returned_at"),
-        transferAt = row.getInstant("transfer_at"),
-        blockReason = row.getString("block_reason")?.let(BlockReason::valueOf),
-        points = row.getLong("points").let { if (row.wasNull()) null else it },
-        commonPoints = row.getLong("common_points"),
-        valueVersion = row.getInt("value_version").let { if (row.wasNull()) null else it },
-        pointBreakdown = row.getString("point_breakdown"),
-    )
+    private fun writeGiftScores(connection: Connection, gifts: List<Gift>) {
+        connection.prepareStatement(
+            """
+            INSERT INTO jtny_gift_scores (gift_id, common_centis, raw_centis, credited_centis, daily_bonus)
+            VALUES (?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE common_centis = VALUES(common_centis), raw_centis = VALUES(raw_centis),
+                credited_centis = VALUES(credited_centis), daily_bonus = VALUES(daily_bonus)
+            """.trimIndent(),
+        ).use { statement ->
+            for (gift in gifts) {
+                statement.setString(1, gift.id.toString())
+                statement.setLong(2, gift.commonCentis)
+                statement.setLong(3, gift.rawCentis)
+                statement.setLong(4, gift.creditedCentis)
+                statement.setLong(5, gift.dailyBonus)
+                statement.addBatch()
+            }
+            statement.executeBatch()
+        }
+    }
+
+    private fun readGift(row: ResultSet): Gift {
+        val points = row.getLong("points").let { if (row.wasNull()) null else it }
+        val commonPoints = row.getLong("common_points")
+        val dailyBonus = row.getLong("daily_bonus").let { if (row.wasNull()) 0L else it }
+        val commonCentis = row.getLong("common_centis").let { value ->
+            if (row.wasNull() || (value == 0L && commonPoints > 0L)) Math.multiplyExact(commonPoints, POINT_SCALE) else value
+        }
+        val legacyBase = ((points ?: 0L) - dailyBonus).coerceAtLeast(0L)
+        val rawCentis = row.getLong("raw_centis").let { value ->
+            if (row.wasNull() || (value == 0L && legacyBase > 0L)) Math.multiplyExact(legacyBase, POINT_SCALE) else value
+        }
+        val creditedCentis = row.getLong("credited_centis").let { value ->
+            if (row.wasNull() || (value == 0L && legacyBase > 0L)) Math.multiplyExact(legacyBase, POINT_SCALE) else value
+        }
+        return Gift(
+            id = UUID.fromString(row.getString("id")),
+            donor = UUID.fromString(row.getString("donor")),
+            sentAt = row.getInstant("sent_at"),
+            bundle = row.getBytes("bundle"),
+            status = GiftStatus.valueOf(row.getString("status")),
+            recipient = row.getString("recipient")?.let(UUID::fromString),
+            deliveredAt = row.getInstant("delivered_at"),
+            recipientEligibleAt = row.getInstant("recipient_eligible_at"),
+            returnReason = row.getString("return_reason")?.let(ReturnReason::valueOf),
+            returnedAt = row.getInstant("returned_at"),
+            transferAt = row.getInstant("transfer_at"),
+            blockReason = row.getString("block_reason")?.let(BlockReason::valueOf),
+            points = points,
+            commonPoints = commonPoints,
+            commonCentis = commonCentis,
+            rawCentis = rawCentis,
+            creditedCentis = creditedCentis,
+            dailyBonus = dailyBonus,
+            valueVersion = row.getInt("value_version").let { if (row.wasNull()) null else it },
+            pointBreakdown = row.getString("point_breakdown"),
+        )
+    }
 
     private fun PreparedStatement.setInstant(index: Int, value: Instant?) {
         setObject(index, value?.toEpochMilli(), Types.BIGINT)
