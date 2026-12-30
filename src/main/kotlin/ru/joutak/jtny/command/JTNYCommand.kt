@@ -24,7 +24,6 @@ import ru.joutak.jtny.santa.SantaManager
 import ru.joutak.jtny.santa.TreeBlock
 import java.sql.SQLException
 import java.time.Instant
-import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.logging.Level
@@ -34,7 +33,7 @@ internal class JTNYCommand(
     private val santa: SantaManager,
     private val delivery: GiftDeliveryListener,
     private val online: OnlineStatistics,
-    private val timeZone: ZoneId,
+    private val reload: () -> String,
     private val logger: Logger,
 ) {
     private enum class TreeSelection { SINGLE, FIRST, SECOND }
@@ -70,6 +69,7 @@ internal class JTNYCommand(
             .then(Commands.literal("help").executes { help(it.source.sender) })
             .then(Commands.literal("start").executes { update(it.source.sender, true) })
             .then(Commands.literal("stop").executes { update(it.source.sender, false) })
+            .then(Commands.literal("reload").executes { reloadSettings(it.source.sender) })
             .then(
                 Commands.literal("settree")
                     .executes { setTree(it.source.sender, TreeSelection.SINGLE) }
@@ -168,7 +168,7 @@ internal class JTNYCommand(
             return 0
         }
         val filtered = if (status == null) all.toList() else all.filter { it.status == status }
-        sender.sendMessage(SantaAdminView.renderGifts(filtered, filterLabel, page, timeZone))
+        sender.sendMessage(SantaAdminView.renderGifts(filtered, filterLabel, page, santa.currentTimeZone))
         return SINGLE_SUCCESS
     }
 
@@ -182,7 +182,7 @@ internal class JTNYCommand(
         }
         return when (lookup) {
             is GiftLookup.Found -> {
-                sender.sendMessage(SantaAdminView.renderGiftDetail(lookup.gift, santa, timeZone, Instant.now()))
+                sender.sendMessage(SantaAdminView.renderGiftDetail(lookup.gift, santa, santa.currentTimeZone, Instant.now()))
                 SINGLE_SUCCESS
             }
             GiftLookup.NotFound -> {
@@ -217,7 +217,7 @@ internal class JTNYCommand(
             sender.sendMessage(Component.text("Не удалось загрузить статистику Тайного Санты.", NamedTextColor.RED))
             return 0
         }
-        sender.sendMessage(SantaAdminView.renderStats(gifts, online.snapshot(), timeZone))
+        sender.sendMessage(SantaAdminView.renderStats(gifts, online.snapshot(), santa.currentTimeZone))
         return SINGLE_SUCCESS
     }
 
@@ -236,9 +236,10 @@ internal class JTNYCommand(
         result.delivery?.let { delivered ->
             val donor = SantaAdminView.playerName(delivered.donor)
             val id = SantaAdminView.shortId(delivered.id)
+            val bonus = if (delivered.dailyBonus > 0) ", бонус дня +${delivered.dailyBonus}" else ""
             sender.sendMessage(
                 Component.text(
-                    "Подарок $id вручён игроку ${delivered.recipient.name} (от $donor, +${delivered.points} оч.).",
+                    "Подарок $id вручён игроку ${delivered.recipient.name} (от $donor, +${delivered.points} оч.$bonus).",
                     NamedTextColor.GREEN,
                 ),
             )
@@ -287,9 +288,10 @@ internal class JTNYCommand(
                 val delivered = result.delivery
                 val donor = SantaAdminView.playerName(delivered.donor)
                 val id = SantaAdminView.shortId(delivered.id)
+                val bonus = if (delivered.dailyBonus > 0) ", бонус дня +${delivered.dailyBonus}" else ""
                 sender.sendMessage(
                     Component.text(
-                        "Подарок $id принудительно вручён игроку ${delivered.recipient.name} (от $donor, +${delivered.points} оч.).",
+                        "Подарок $id принудительно вручён игроку ${delivered.recipient.name} (от $donor, +${delivered.points} оч.$bonus).",
                         NamedTextColor.GREEN,
                     ),
                 )
@@ -350,6 +352,19 @@ internal class JTNYCommand(
                 0
             }
         }
+    }
+
+    private fun reloadSettings(sender: CommandSender): Int {
+        val message = try {
+            reload()
+        } catch (exception: Exception) {
+            logger.log(Level.SEVERE, "Не удалось перезагрузить настройки JTNY", exception)
+            val reason = exception.message?.takeIf { it.isNotBlank() } ?: "подробности в логах сервера"
+            sender.sendMessage(Component.text("Перезагрузка отклонена, старые настройки сохранены: $reason", NamedTextColor.RED))
+            return 0
+        }
+        sender.sendMessage(Component.text(message, NamedTextColor.GREEN))
+        return SINGLE_SUCCESS
     }
 
     private fun setTree(sender: CommandSender, selection: TreeSelection): Int {

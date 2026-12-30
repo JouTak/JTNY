@@ -13,40 +13,18 @@ import org.bukkit.inventory.meta.BundleMeta
 import org.bukkit.inventory.meta.EnchantmentStorageMeta
 import org.bukkit.inventory.meta.PotionMeta
 import org.bukkit.potion.PotionType
-import java.math.BigInteger
+import java.time.LocalDate
 import java.util.ArrayDeque
 import java.util.UUID
 
-private const val HEAD_OWNER_PREFIX = "head-owner/"
-
-internal data class FamilyScore(val family: String, val units: Long, val points: Long)
-
-internal data class GiftScore(val parts: List<FamilyScore>, val commonPoints: Long) {
-    val points: Long
-        get() = parts.sumOf { it.points }
-
-    fun breakdown(): String = parts.joinToString("\n") { "${it.family}: ${it.units} -> ${it.points}" }
-}
+private const val POTION_BUNDLE_MULTIPLIER = 128L
+private const val TIPPED_ARROW_MULTIPLIER = 1L
 
 internal class GiftValues(config: ConfigurationSection) {
-    private data class Curve(val cap: Long, val half: Long, val common: Boolean, val bulk: Boolean) {
-        fun total(units: Long): Long {
-            val amount = BigInteger.valueOf(units)
-            return (BigInteger.valueOf(cap) * amount / (amount + BigInteger.valueOf(half))).longValueExact()
-        }
-    }
-
     private data class ItemValue(val family: String, val units: Long)
     private data class EnchantBonus(val level: Int, val multiplier: Long, val book: ItemValue?)
 
     val version: Int = config.getInt("version").also { require(it > 0) { "Не указана версия каталога" } }
-    private val commonCap = config.getLong("common-cap").also { require(it > 0) { "Некорректный общий потолок" } }
-    private val bulkFullPoints = config.getLong("bulk.full-points", Long.MAX_VALUE).also {
-        require(it >= 0) { "Некорректный порог массового лута" }
-    }
-    private val bulkDivisor = config.getLong("bulk.divisor", 1).also {
-        require(it > 0) { "Некорректный делитель массового лута" }
-    }
     private val headOwnerPoints = config.getLong("player-heads.points-per-owner").also {
         require(it >= 0) { "Некорректная оценка головы игрока" }
     }
@@ -57,6 +35,23 @@ internal class GiftValues(config: ConfigurationSection) {
         require(!key.startsWith("item/") && !key.startsWith(HEAD_OWNER_PREFIX)) { "Зарезервированный префикс семейства: $key" }
         curve(checkNotNull(families.getConfigurationSection(key)))
     }
+    val daily: DailyPacing = DailyPacing(
+        fullPoints = config.getLong("daily.full-points", Long.MAX_VALUE),
+        divisor = config.getLong("daily.divisor", 1L),
+        bonusPoints = config.getLong("daily.bonus-points", 0L),
+        bonusMinPoints = config.getLong("daily.bonus-min-points", 0L),
+        maxBonusDays = config.getInt("daily.max-bonus-days", 0),
+    )
+    private val engine = GiftScoringEngine(
+        commonCap = config.getLong("common-cap"),
+        bulkFullPoints = config.getLong("bulk.full-points", Long.MAX_VALUE),
+        bulkDivisor = config.getLong("bulk.divisor", 1L),
+        headOwnerPoints = headOwnerPoints,
+        headMaxPoints = config.getLong("player-heads.max-points", Long.MAX_VALUE),
+        fallback = fallback,
+        curves = curves,
+        daily = daily,
+    )
     private val items = buildMap {
         for (family in curves.keys) {
             val materials = checkNotNull(families.getConfigurationSection("$family.items"))
@@ -135,7 +130,7 @@ internal class GiftValues(config: ConfigurationSection) {
                     val vanillaLevel = minOf(level, enchantment.maxLevel).toLong()
                     if (vanillaLevel <= 0) return@mapNotNull null
                     value.copy(units = Math.multiplyExact(value.units, vanillaLevel))
-                }.maxWithOrNull(compareBy<ItemValue> { curves.getValue(it.family).total(it.units) }
+                }.maxWithOrNull(compareBy<ItemValue> { curves.getValue(it.family).totalCentis(it.units) }
                     .thenBy { it.family }
                     .thenBy { it.units })
             } else null
@@ -143,7 +138,7 @@ internal class GiftValues(config: ConfigurationSection) {
             val value = book ?: potion ?: items[item.type] ?: ItemValue("item/${item.type.key}", 1)
             val multiplier = when {
                 book != null -> 1L
-                potion != null -> if (item.type == Material.TIPPED_ARROW) 1L else 8L
+                potion != null -> if (item.type == Material.TIPPED_ARROW) TIPPED_ARROW_MULTIPLIER else POTION_BUNDLE_MULTIPLIER
                 else -> enchants.mapNotNull { (enchantment, level) ->
                     bonuses[enchantment.key.toString()]?.takeIf { level >= it.level }?.multiplier
                 }.maxOrNull() ?: 1L
@@ -175,40 +170,23 @@ internal class GiftValues(config: ConfigurationSection) {
         return owner
     }
 
-    fun score(before: Map<String, Long>, offered: Map<String, Long>, commonUsed: Long): GiftScore {
-        val commonBudget = (commonCap - commonUsed).coerceAtLeast(0)
-        var commonLeft = commonBudget
-        var bulkBefore = before.entries.fold(0L) { total, (family, units) ->
-            val curve = curves[family] ?: fallback
-            if (curve.bulk && !family.startsWith(HEAD_OWNER_PREFIX)) Math.addExact(total, curve.total(units)) else total
-        }
-        val parts = offered.toSortedMap().map { (family, units) ->
-            val previous = before[family] ?: 0L
-            if (family.startsWith(HEAD_OWNER_PREFIX)) {
-                return@map FamilyScore(family, units, if (previous == 0L) headOwnerPoints else 0L)
-            }
-            val curve = curves[family] ?: fallback
-            val increase = curve.total(Math.addExact(previous, units)) - curve.total(previous)
-            val adjusted = if (curve.bulk) {
-                val bulkAfter = Math.addExact(bulkBefore, increase)
-                val earned = bulkTotal(bulkAfter) - bulkTotal(bulkBefore)
-                bulkBefore = bulkAfter
-                earned
-            } else increase
-            val points = if (curve.common) minOf(adjusted, commonLeft) else adjusted
-            if (curve.common) commonLeft -= points
-            FamilyScore(family, units, points)
-        }
-        return GiftScore(parts, commonBudget - commonLeft)
-    }
+    fun assessDelivery(
+        delivered: List<DonorGiftHistory>,
+        offered: Map<String, Long>,
+        sentDay: LocalDate,
+    ): GiftAssessment = engine.assessDelivery(delivered, offered, sentDay)
 
-    private fun bulkTotal(points: Long): Long =
-        minOf(points, bulkFullPoints) + (points - bulkFullPoints).coerceAtLeast(0) / bulkDivisor
+    fun estimate(
+        delivered: List<DonorGiftHistory>,
+        pending: List<Pair<LocalDate, Map<String, Long>>>,
+        offered: Map<String, Long>,
+        today: LocalDate,
+    ): GiftAssessment = engine.estimate(delivered, pending, offered, today)
 
-    private fun curve(section: ConfigurationSection): Curve {
-        val cap = section.getLong("cap")
-        val half = section.getLong("half")
-        require(cap > 0 && half > 0) { "Некорректная оценка семейства ${section.currentPath}" }
-        return Curve(cap, half, section.getBoolean("common", true), section.getBoolean("bulk", false))
-    }
+    private fun curve(section: ConfigurationSection): ValueCurve = ValueCurve(
+        cap = section.getLong("cap"),
+        half = section.getLong("half"),
+        common = section.getBoolean("common", true),
+        bulk = section.getBoolean("bulk", false),
+    )
 }

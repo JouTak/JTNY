@@ -23,6 +23,11 @@ dependencies {
     compileOnly(libs.kotlin)
     compileOnly(libs.paper)
     compileOnly(libs.hikari)
+    testImplementation(kotlin("test"))
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 kotlin {

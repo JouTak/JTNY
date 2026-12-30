@@ -15,8 +15,13 @@ import ru.joutak.jtny.santa.SantaManager
 
 internal class GiftTreeListener(
     private val santa: SantaManager,
-    private val treeBlocks: Set<Material>,
+    private var treeBlocks: Set<Material>,
+    private var rankTiers: List<Long> = emptyList(),
 ) : Listener {
+    fun updateSettings(treeBlocks: Set<Material>, rankTiers: List<Long>) {
+        this.treeBlocks = treeBlocks
+        this.rankTiers = rankTiers
+    }
     @EventHandler(priority = EventPriority.HIGHEST)
     fun onTreeClick(event: PlayerInteractEvent) {
         if (event.action != Action.RIGHT_CLICK_BLOCK || event.player.gameMode == GameMode.SPECTATOR || event.player.isDead) return
@@ -28,7 +33,20 @@ internal class GiftTreeListener(
         if (event.hand != EquipmentSlot.HAND) return
 
         val rank = santa.rank(event.player.uniqueId)
-        val message = if (rank == null) "У тебя пока нет очков." else "Место в рейтинге #${rank.place} · ${rank.points} оч."
+        val message = if (rank == null) {
+            "У тебя пока нет очков."
+        } else {
+            buildString {
+                append("Место в рейтинге #${rank.place} · ${rank.points} оч.")
+                if (rank.maxBonusDays > 0) {
+                    append(" · Активных дней: ${rank.bonusDays}/${rank.maxBonusDays}")
+                }
+                val nextTier = rankTiers.firstOrNull { it > rank.points }
+                if (nextTier != null) {
+                    append(" · До следующей ступени: ${nextTier - rank.points} оч.")
+                }
+            }
+        }
         event.player.sendMessage(Component.text(message, NamedTextColor.GOLD))
     }
 }

@@ -41,6 +41,7 @@ internal object SantaAdminView {
         listOf(
             Component.text("Тайный Санта · команды админа", NamedTextColor.GOLD),
             helpLine("/jtny start | stop", "запустить или завершить ивент"),
+            helpLine("/jtny reload", "перезагрузить config.yml и values.yml на лету"),
             helpLine("/jtny settree [pos1|pos2]", "задать блок или область ёлки"),
             helpLine("/jtny status", "состояние ивента, очереди и онлайн-игроков"),
             helpLine("/jtny queue [стр]", "активная очередь и ожидающие возвраты"),
@@ -146,7 +147,7 @@ internal object SantaAdminView {
                 val donor = playerName(gift.donor)
                 val summary = bundleSummary(gift.bundle)
                 val estimate = if (gift.status == GiftStatus.QUEUED || gift.status == GiftStatus.DELIVERING) {
-                    santa.scorePreview(gift)?.let { " · ~+${it.points} оч." }.orEmpty()
+                    santa.scorePreview(gift, now)?.let { " · ~+${it.points} оч." }.orEmpty()
                 } else {
                     ""
                 }
@@ -282,16 +283,24 @@ internal object SantaAdminView {
 
             if (gift.points != null) {
                 val version = gift.valueVersion?.let { " · каталог v$it" }.orEmpty()
-                add(Component.text("Очки: +${gift.points} (common: ${gift.commonPoints}$version)", NamedTextColor.GOLD))
+                val bonus = if (gift.dailyBonus > 0) ", бонус дня: +${gift.dailyBonus}" else ""
+                add(Component.text("Очки: +${gift.points} (common: ${gift.commonPoints}$bonus$version)", NamedTextColor.GOLD))
                 val breakdown = gift.pointBreakdown?.lines()?.filter { it.isNotBlank() }.orEmpty()
                 for (row in breakdown) {
                     add(Component.text("  $row", NamedTextColor.GRAY))
                 }
             } else if (gift.status == GiftStatus.QUEUED || gift.status == GiftStatus.DELIVERING) {
-                santa.scorePreview(gift)?.let { preview ->
-                    add(Component.text("Ожидаемые очки: ~+${preview.points} (common: ${preview.commonPoints})", NamedTextColor.GOLD))
-                    for (part in preview.parts) {
-                        add(Component.text("  ${part.family}: ${part.units} -> ${part.points}", NamedTextColor.GRAY))
+                santa.scorePreview(gift, now)?.let { preview ->
+                    val bonus = if (preview.daily.bonusAwarded > 0) ", бонус дня: +${preview.daily.bonusAwarded}" else ""
+                    add(
+                        Component.text(
+                            "Ожидаемые очки: ~+${preview.points} (common: ${preview.score.commonCentis / 100}$bonus)",
+                            NamedTextColor.GOLD,
+                        ),
+                    )
+                    val breakdown = preview.score.breakdown(preview.daily).lines().filter { it.isNotBlank() }
+                    for (row in breakdown) {
+                        add(Component.text("  $row", NamedTextColor.GRAY))
                     }
                 }
             }
