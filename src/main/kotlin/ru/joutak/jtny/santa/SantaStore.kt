@@ -63,15 +63,24 @@ internal class SantaStore(private val dataSource: DataSource) {
                     ) ENGINE=InnoDB
                     """.trimIndent(),
                 )
-                statement.executeUpdate(
-                    """
-                    ALTER TABLE jtny_gifts
-                        ADD COLUMN IF NOT EXISTS common_centis BIGINT NOT NULL DEFAULT 0,
-                        ADD COLUMN IF NOT EXISTS raw_centis BIGINT NOT NULL DEFAULT 0,
-                        ADD COLUMN IF NOT EXISTS credited_centis BIGINT NOT NULL DEFAULT 0,
-                        ADD COLUMN IF NOT EXISTS daily_bonus BIGINT NOT NULL DEFAULT 0
-                    """.trimIndent(),
-                )
+            }
+            ensureGiftColumns(connection)
+        }
+    }
+
+    private fun ensureGiftColumns(connection: Connection) {
+        val existing = connection.createStatement().use { statement ->
+            statement.executeQuery("SELECT * FROM jtny_gifts WHERE 1 = 0").use { result ->
+                val meta = result.metaData
+                (1..meta.columnCount).mapTo(mutableSetOf()) { meta.getColumnLabel(it).lowercase() }
+            }
+        }
+        val required = listOf("common_centis", "raw_centis", "credited_centis", "daily_bonus")
+        val missing = required.filter { it !in existing }
+        if (missing.isEmpty()) return
+        connection.createStatement().use { statement ->
+            for (column in missing) {
+                statement.executeUpdate("ALTER TABLE jtny_gifts ADD COLUMN $column BIGINT NOT NULL DEFAULT 0")
             }
         }
     }
