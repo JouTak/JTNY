@@ -242,9 +242,13 @@ internal class GiftAnvilListener(
         if (bundle.amount != 1 || result.type != bundle.type || result.amount != 1) return null
 
         val bundleMeta = bundle.itemMeta as? BundleMeta ?: return null
+        if (santa.isReceivedGift(bundle)) return null
         val resultMeta = result.itemMeta as? BundleMeta ?: return null
         val name = resultMeta.customName() ?: return null
-        return bundle.takeIf { bundleMeta.hasItems() && resultMeta.items == bundleMeta.items && name != bundleMeta.customName() }
+        if (!bundleMeta.hasItems() || resultMeta.items != bundleMeta.items || name == bundleMeta.customName()) return null
+        return bundle.clone().apply {
+            editMeta { it.customName(name) }
+        }
     }
 
     private fun updatePreview(item: ItemStack, estimate: GiftEstimate?): ItemStack {
@@ -273,7 +277,7 @@ internal class GiftAnvilListener(
         val expectedCmd = santa.getBundleCMDid(item.type)
         if (estimate == null) {
             data.remove(previewKey)
-            if (expectedCmd != null && meta.hasCustomModelData() && meta.customModelData == expectedCmd) {
+            if (!santa.isReceivedGift(item) && expectedCmd != null && meta.hasCustomModelData() && meta.customModelData == expectedCmd) {
                 meta.setCustomModelData(null)
             }
         } else {

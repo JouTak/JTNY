@@ -1,5 +1,9 @@
 package ru.joutak.jtny.santa
 
+import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.format.NamedTextColor
+import net.kyori.adventure.text.format.TextDecoration
+import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.OfflinePlayer
@@ -236,7 +240,16 @@ internal class SantaManager(
         Material.BLACK_BUNDLE to 202716,
     )
 
+    private val receivedGiftKey = checkNotNull(NamespacedKey.fromString("${receiptKey.namespace}:received_gift"))
+    private val bundleModelIds = bundleModels.values.toSet()
+
     fun getBundleCMDid(type: Material): Int? = bundleModels[type]
+
+    fun isReceivedGift(item: ItemStack): Boolean {
+        val meta = item.itemMeta ?: return false
+        if (meta.persistentDataContainer.has(receivedGiftKey, PersistentDataType.BYTE)) return true
+        return meta.hasCustomModelData() && meta.customModelData in bundleModelIds
+    }
 
     fun setTree(first: TreeBlock, second: TreeBlock) {
         refresh()
@@ -264,6 +277,7 @@ internal class SantaManager(
     fun prepareGift(player: Player, bundle: ItemStack): GiftReservation {
         refresh()
         check(running) { "Тайный Санта остановлен" }
+        require(!isReceivedGift(bundle)) { "Полученный подарок нельзя отправить повторно" }
         recoverTransfer(player)
         val now = Instant.now()
         val gift = Gift(
@@ -610,8 +624,17 @@ internal class SantaManager(
                 check(!it.isEmpty)
                 if (gift.status == GiftStatus.DELIVERING) {
                     valuedBundles.getOrPut(gift.id) { values.quantities(it) }
-                    getBundleCMDid(it.type)?.let { cmd ->
-                        it.editMeta { meta -> meta.setCustomModelData(cmd) }
+                    val donorName = Bukkit.getPlayer(gift.donor)?.name
+                        ?: Bukkit.getOfflinePlayer(gift.donor).name
+                        ?: gift.donor.toString().take(8)
+                    val signature = Component.text("От: $donorName", NamedTextColor.GOLD)
+                        .decoration(TextDecoration.ITALIC, false)
+                    it.editMeta { meta ->
+                        getBundleCMDid(it.type)?.let { cmd -> meta.setCustomModelData(cmd) }
+                        meta.persistentDataContainer.set(receivedGiftKey, PersistentDataType.BYTE, 1.toByte())
+                        val lore = meta.lore().orEmpty().toMutableList()
+                        lore.add(signature)
+                        meta.lore(lore)
                     }
                 }
             }
