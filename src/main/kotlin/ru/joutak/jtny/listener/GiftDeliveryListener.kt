@@ -1,15 +1,23 @@
 package ru.joutak.jtny.listener
 
+import io.papermc.paper.datacomponent.DataComponentTypes
+import io.papermc.paper.datacomponent.item.DeathProtection
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.format.NamedTextColor
 import org.bukkit.Bukkit
+import org.bukkit.EntityEffect
 import org.bukkit.GameMode
+import org.bukkit.Material
+import org.bukkit.Sound
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
+import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.inventory.ItemStack
+import org.bukkit.plugin.java.JavaPlugin
 import ru.joutak.jtny.santa.DeliverySettings
 import ru.joutak.jtny.santa.ExpireGiftResult
 import ru.joutak.jtny.santa.ForceDeliveryResult
@@ -43,6 +51,7 @@ internal class GiftDeliveryListener(
     private var settings: DeliverySettings,
     private val online: OnlineStatistics,
     private val logger: Logger,
+    private val plugin: JavaPlugin,
 ) : Listener {
     private val joined = mutableMapOf<UUID, Instant>()
 
@@ -214,6 +223,7 @@ internal class GiftDeliveryListener(
 
     private fun notifyDelivery(gift: GiftDelivery) {
         gift.recipient.sendMessage(Component.text("Тебе подарок от Тайного Санты!", NamedTextColor.GREEN))
+        playDeliveryEffect(gift.recipient, gift.bundleType)
         val message = when {
             gift.points > 0 && gift.dailyBonus > 0 ->
                 "Твой подарок дошёл! +${gift.points} к рейтингу (включая +${gift.dailyBonus} за активный день)."
@@ -221,6 +231,32 @@ internal class GiftDeliveryListener(
             else -> "Твой подарок дошёл!"
         }
         Bukkit.getPlayer(gift.donor)?.sendMessage(Component.text(message, NamedTextColor.GREEN))
+    }
+
+    private fun playDeliveryEffect(player: Player, bundleType: Material) {
+        val visual = ItemStack(bundleType, 1).apply {
+            santa.getBundleCMDid(type)?.let { cmd ->
+                editMeta { it.setCustomModelData(cmd) }
+            }
+            setData(DataComponentTypes.DEATH_PROTECTION, DeathProtection.deathProtection().build())
+        }
+
+        val realMainHand = player.inventory.itemInMainHand
+        player.sendEquipmentChange(player, EquipmentSlot.HAND, visual)
+        player.sendEntityEffect(EntityEffect.PROTECTED_FROM_DEATH, player)
+        player.sendEquipmentChange(player, EquipmentSlot.HAND, realMainHand)
+        player.stopSound(Sound.ITEM_TOTEM_USE)
+        player.playSound(player.location, Sound.BLOCK_AMETHYST_BLOCK_RESONATE, 1.0f, 1.0f)
+
+        plugin.server.scheduler.runTask(
+            plugin,
+            Runnable {
+                if (player.isOnline) {
+                    player.stopSound(Sound.ITEM_TOTEM_USE)
+                    player.updateInventory()
+                }
+            },
+        )
     }
 
     private fun expireWaiting(now: Instant): Boolean = try {

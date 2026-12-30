@@ -12,6 +12,7 @@ import ru.joutak.jtny.command.JTNYCommand
 import ru.joutak.jtny.listener.GiftAnvilListener
 import ru.joutak.jtny.listener.GiftDeliveryListener
 import ru.joutak.jtny.listener.GiftTreeListener
+import ru.joutak.jtny.listener.SnowListener
 import ru.joutak.jtny.santa.DeliverySettings
 import ru.joutak.jtny.santa.GiftValues
 import ru.joutak.jtny.santa.OnlineStatistics
@@ -31,6 +32,7 @@ class JTNYPlugin : JavaPlugin() {
     )
 
     private var database: HikariDataSource? = null
+    private var anvilListener: GiftAnvilListener? = null
 
     override fun onEnable() {
         saveDefaultConfig()
@@ -51,7 +53,7 @@ class JTNYPlugin : JavaPlugin() {
             loaded.timeZone,
         )
         val tree = GiftTreeListener(santa, loaded.treeBlocks)
-        val delivery = GiftDeliveryListener(santa, loaded.delivery, online, logger)
+        val delivery = GiftDeliveryListener(santa, loaded.delivery, online, logger, this)
         val command = JTNYCommand(
             santa = santa,
             delivery = delivery,
@@ -71,9 +73,12 @@ class JTNYPlugin : JavaPlugin() {
             },
             logger = logger,
         )
-        server.pluginManager.registerEvents(GiftAnvilListener(santa, NamespacedKey(this, "score_preview"), logger), this)
+        val anvil = GiftAnvilListener(santa, NamespacedKey(this, "score_preview"), logger, this)
+        anvilListener = anvil
+        server.pluginManager.registerEvents(anvil, this)
         server.pluginManager.registerEvents(tree, this)
         server.pluginManager.registerEvents(delivery, this)
+        server.pluginManager.registerEvents(SnowListener(santa), this)
         server.scheduler.runTaskTimer(this, Runnable { delivery.tick(server.onlinePlayers) }, 1L, 600L)
         lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) {
             it.registrar().register(command.create(), "Управление Тайным Сантой")
@@ -83,6 +88,8 @@ class JTNYPlugin : JavaPlugin() {
     }
 
     override fun onDisable() {
+        anvilListener?.cleanup()
+        anvilListener = null
         database?.close()
     }
 

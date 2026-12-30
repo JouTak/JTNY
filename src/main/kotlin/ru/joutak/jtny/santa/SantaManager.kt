@@ -1,5 +1,10 @@
 package ru.joutak.jtny.santa
 
+import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.format.NamedTextColor
+import net.kyori.adventure.text.format.TextDecoration
+import org.bukkit.Bukkit
+import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.OfflinePlayer
 import org.bukkit.block.Block
@@ -24,7 +29,14 @@ internal data class GiftEstimate(
 )
 
 internal data class GiftReservation(val id: UUID, val estimate: GiftEstimate)
-internal data class GiftDelivery(val id: UUID, val recipient: Player, val donor: UUID, val points: Long, val dailyBonus: Long = 0)
+internal data class GiftDelivery(
+    val id: UUID,
+    val recipient: Player,
+    val donor: UUID,
+    val points: Long,
+    val dailyBonus: Long = 0,
+    val bundleType: Material = Material.BUNDLE,
+)
 internal data class GiftRank(val place: Int, val points: Long, val bonusPoints: Long = 0)
 internal data class LeaderboardEntry(val donor: UUID, val place: Int, val points: Long, val deliveredCount: Int)
 internal data class PlayerDeliveryStatus(val player: Player, val eligibleGifts: Int, val blocker: DeliveryBlocker?)
@@ -80,6 +92,7 @@ internal class SantaManager(
         val recipientCooldown: Duration,
         val coolingDownUntil: Map<UUID, Instant>,
     )
+    private data class HandOverResult(val gift: Gift, val bundleType: Material)
     private enum class Receipt { READY, GIVEN }
 
     init {
@@ -207,6 +220,37 @@ internal class SantaManager(
         return true
     }
 
+    private val bundleModels = mapOf(
+        Material.BUNDLE to 202700,
+        Material.WHITE_BUNDLE to 202701,
+        Material.ORANGE_BUNDLE to 202702,
+        Material.MAGENTA_BUNDLE to 202703,
+        Material.LIGHT_BLUE_BUNDLE to 202704,
+        Material.YELLOW_BUNDLE to 202705,
+        Material.LIME_BUNDLE to 202706,
+        Material.PINK_BUNDLE to 202707,
+        Material.GRAY_BUNDLE to 202708,
+        Material.LIGHT_GRAY_BUNDLE to 202709,
+        Material.CYAN_BUNDLE to 202710,
+        Material.PURPLE_BUNDLE to 202711,
+        Material.BLUE_BUNDLE to 202712,
+        Material.BROWN_BUNDLE to 202713,
+        Material.GREEN_BUNDLE to 202714,
+        Material.RED_BUNDLE to 202715,
+        Material.BLACK_BUNDLE to 202716,
+    )
+
+    private val receivedGiftKey = checkNotNull(NamespacedKey.fromString("${receiptKey.namespace}:received_gift"))
+    private val bundleModelIds = bundleModels.values.toSet()
+
+    fun getBundleCMDid(type: Material): Int? = bundleModels[type]
+
+    fun isReceivedGift(item: ItemStack): Boolean {
+        val meta = item.itemMeta ?: return false
+        if (meta.persistentDataContainer.has(receivedGiftKey, PersistentDataType.BYTE)) return true
+        return meta.hasCustomModelData() && meta.customModelData in bundleModelIds
+    }
+
     fun setTree(first: TreeBlock, second: TreeBlock) {
         refresh()
         save(state.copy(tree = TreeRegion(first, second)))
@@ -233,6 +277,7 @@ internal class SantaManager(
     fun prepareGift(player: Player, bundle: ItemStack): GiftReservation {
         refresh()
         check(running) { "Тайный Санта остановлен" }
+        require(!isReceivedGift(bundle)) { "Полученный подарок нельзя отправить повторно" }
         recoverTransfer(player)
         val now = Instant.now()
         val gift = Gift(
@@ -282,7 +327,7 @@ internal class SantaManager(
         val gift = pickGiftForDelivery(candidate.gifts)
         val remaining = eligible.asSequence().flatMap { it.gifts.asSequence() }.map { it.id }.toSet().size - 1
         val nextDelivery = now.plus(delivery.gap(remaining))
-        val completed = handOver(
+        val handed = handOver(
             candidate.player,
             candidate.slot,
             gift.copy(
@@ -292,7 +337,15 @@ internal class SantaManager(
             ),
             nextDelivery,
         )
-        return GiftDelivery(completed.id, candidate.player, completed.donor, checkNotNull(completed.points), completed.dailyBonus)
+        val completed = handed.gift
+        return GiftDelivery(
+            completed.id,
+            candidate.player,
+            completed.donor,
+            checkNotNull(completed.points),
+            completed.dailyBonus,
+            handed.bundleType,
+        )
     }
 
     fun inspectDelivery(
@@ -377,7 +430,7 @@ internal class SantaManager(
             val gift = pickGiftForDelivery(pool)
             val remaining = (queued.size - 1).coerceAtLeast(0)
             val cooldown = delivery.recipientCooldown(players.size.coerceAtLeast(1))
-            val completed = handOver(
+            val handed = handOver(
                 target,
                 slot,
                 gift.copy(
@@ -387,8 +440,16 @@ internal class SantaManager(
                 ),
                 if (remaining > 0) now.plus(delivery.gap(remaining)) else null,
             )
+            val completed = handed.gift
             return ForceDeliveryResult.Delivered(
-                GiftDelivery(completed.id, target, completed.donor, checkNotNull(completed.points), completed.dailyBonus),
+                GiftDelivery(
+                    completed.id,
+                    target,
+                    completed.donor,
+                    checkNotNull(completed.points),
+                    completed.dailyBonus,
+                    handed.bundleType,
+                ),
             )
         }
 
@@ -416,7 +477,7 @@ internal class SantaManager(
         val gift = pickGiftForDelivery(candidate.gifts)
         val remaining = (queued.size - 1).coerceAtLeast(0)
         val cooldown = delivery.recipientCooldown(readyPlayers.size)
-        val completed = handOver(
+        val handed = handOver(
             candidate.player,
             candidate.slot,
             gift.copy(
@@ -426,8 +487,16 @@ internal class SantaManager(
             ),
             if (remaining > 0) now.plus(delivery.gap(remaining)) else null,
         )
+        val completed = handed.gift
         return ForceDeliveryResult.Delivered(
-            GiftDelivery(completed.id, candidate.player, completed.donor, checkNotNull(completed.points), completed.dailyBonus),
+            GiftDelivery(
+                completed.id,
+                candidate.player,
+                completed.donor,
+                checkNotNull(completed.points),
+                completed.dailyBonus,
+                handed.bundleType,
+            ),
         )
     }
 
@@ -549,11 +618,25 @@ internal class SantaManager(
         }
     }
 
-    private fun handOver(player: Player, slot: Int, gift: Gift, nextDeliveryAt: Instant? = state.nextDeliveryAt): Gift {
+    private fun handOver(player: Player, slot: Int, gift: Gift, nextDeliveryAt: Instant? = state.nextDeliveryAt): HandOverResult {
         val bundle = try {
             ItemStack.deserializeBytes(gift.bundle).also {
                 check(!it.isEmpty)
-                if (gift.status == GiftStatus.DELIVERING) valuedBundles.getOrPut(gift.id) { values.quantities(it) }
+                if (gift.status == GiftStatus.DELIVERING) {
+                    valuedBundles.getOrPut(gift.id) { values.quantities(it) }
+                    val donorName = Bukkit.getPlayer(gift.donor)?.name
+                        ?: Bukkit.getOfflinePlayer(gift.donor).name
+                        ?: gift.donor.toString().take(8)
+                    val signature = Component.text("От: $donorName", NamedTextColor.GOLD)
+                        .decoration(TextDecoration.ITALIC, false)
+                    it.editMeta { meta ->
+                        getBundleCMDid(it.type)?.let { cmd -> meta.setCustomModelData(cmd) }
+                        meta.persistentDataContainer.set(receivedGiftKey, PersistentDataType.BYTE, 1.toByte())
+                        val lore = meta.lore().orEmpty().toMutableList()
+                        lore.add(signature)
+                        meta.lore(lore)
+                    }
+                }
             }
         } catch (exception: Exception) {
             saveGift(gift.copy(
@@ -569,7 +652,7 @@ internal class SantaManager(
         prepareTransfer(player, transfer, nextDeliveryAt)
         check(player.isOnline && !player.isDead && player.inventory.getItem(slot)?.isEmpty != false)
         player.inventory.setItem(slot, bundle)
-        return confirmTransfer(player, transfer)
+        return HandOverResult(confirmTransfer(player, transfer), bundle.type)
     }
 
     private fun prepareTransfer(player: Player, transfer: Gift, nextDeliveryAt: Instant? = state.nextDeliveryAt) {
