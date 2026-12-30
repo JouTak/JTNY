@@ -101,6 +101,12 @@ internal class GiftDeliveryListener(
                 }
 
                 if (item != null) {
+                    santa.getBundleCMDid(item.type)?.let { cmd ->
+                        item.itemMeta = item.itemMeta.apply {
+                            setCustomModelData(cmd)
+                        }
+                    }
+
                     playItemEffect(giftDelivery.recipient, item.clone(), Triple(Sound.BLOCK_AMETHYST_BLOCK_RESONATE, 1.0f, 1.0f))
                 }
 

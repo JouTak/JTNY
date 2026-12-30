@@ -1,5 +1,6 @@
 package ru.joutak.jtny.santa
 
+import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.OfflinePlayer
 import org.bukkit.block.Block
@@ -66,6 +67,28 @@ internal class SantaManager(
         save(state.copy(running = running, gifts = gifts, nextDeliveryAt = null))
         return true
     }
+
+    val bundleModels = mapOf(
+        Material.BUNDLE to 202700,
+        Material.WHITE_BUNDLE to 202701,
+        Material.ORANGE_BUNDLE to 202702,
+        Material.MAGENTA_BUNDLE to 202703,
+        Material.LIGHT_BLUE_BUNDLE to 202704,
+        Material.YELLOW_BUNDLE to 202705,
+        Material.LIME_BUNDLE to 202706,
+        Material.PINK_BUNDLE to 202707,
+        Material.GRAY_BUNDLE to 202708,
+        Material.LIGHT_GRAY_BUNDLE to 202709,
+        Material.CYAN_BUNDLE to 202710,
+        Material.PURPLE_BUNDLE to 202711,
+        Material.BLUE_BUNDLE to 202712,
+        Material.BROWN_BUNDLE to 202713,
+        Material.GREEN_BUNDLE to 202714,
+        Material.RED_BUNDLE to 202715,
+        Material.BLACK_BUNDLE to 202716
+    )
+
+    fun getBundleCMDid(type: Material) = bundleModels[type]
 
     fun setTree(first: TreeBlock, second: TreeBlock) {
         refresh()

@@ -146,6 +146,12 @@ internal class GiftAnvilListener(
     private fun getAccordingBundleImage(type: Material): ItemStack {
         val item = ItemStack(type, 1)
 
+        santa.getBundleCMDid(item.type)?.let { cmd ->
+            item.itemMeta = item.itemMeta.apply {
+                setCustomModelData(cmd)
+            }
+        }
+
         return item
     }
 
@@ -228,6 +234,10 @@ internal class GiftAnvilListener(
         val data = meta.persistentDataContainer
         val previous = data.get(previewKey, PersistentDataType.LONG)
         if (previous == points) return item
+
+        santa.getBundleCMDid(item.type)?.let { cmd ->
+            meta.setCustomModelData(cmd)
+        }
 
         val lore = meta.lore().orEmpty().toMutableList()
         if (previous != null) lore.remove(previewLine(previous))
