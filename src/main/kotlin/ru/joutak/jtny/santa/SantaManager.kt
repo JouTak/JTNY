@@ -86,6 +86,18 @@ internal class SantaManager(
         return GiftRank(1 + scores.values.count { it > points }, points)
     }
 
+    fun lastReceivedGift(player: UUID): Gift? {
+        val gift = state.gifts.values
+            .asSequence()
+            .filter {
+                it.status == GiftStatus.DELIVERED &&
+                        it.recipient == player
+            }
+            .maxByOrNull { it.deliveredAt ?: Instant.MIN }
+
+        return gift
+    }
+
     fun prepareGift(player: Player, bundle: ItemStack): GiftReservation {
         refresh()
         check(running) { "Тайный Санта остановлен" }

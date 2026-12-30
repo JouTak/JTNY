@@ -59,7 +59,7 @@ class JTNYPlugin : JavaPlugin() {
             values,
         )
         val tree = GiftTreeListener(santa, treeBlocks)
-        val delivery = GiftDeliveryListener(santa, settings, online, logger)
+        val delivery = GiftDeliveryListener(santa, settings, online, logger, this)
         val command = JTNYCommand(santa, logger)
         server.pluginManager.registerEvents(GiftAnvilListener(santa, NamespacedKey(this, "score_preview"), logger, this), this)
         server.pluginManager.registerEvents(tree, this)

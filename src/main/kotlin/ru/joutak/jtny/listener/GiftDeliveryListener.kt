@@ -1,15 +1,21 @@
 package ru.joutak.jtny.listener
 
+import io.papermc.paper.datacomponent.DataComponentTypes
+import io.papermc.paper.datacomponent.item.DeathProtection
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.format.NamedTextColor
 import org.bukkit.Bukkit
+import org.bukkit.EntityEffect
 import org.bukkit.GameMode
+import org.bukkit.Sound
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
+import org.bukkit.inventory.ItemStack
+import org.bukkit.plugin.java.JavaPlugin
 import ru.joutak.jtny.santa.DeliverySettings
 import ru.joutak.jtny.santa.OnlineStatistics
 import ru.joutak.jtny.santa.SantaManager
@@ -24,6 +30,7 @@ internal class GiftDeliveryListener(
     private val settings: DeliverySettings,
     private val online: OnlineStatistics,
     private val logger: Logger,
+    private val plugin: JavaPlugin,
 ) : Listener {
     private val joined = mutableMapOf<UUID, Instant>()
 
@@ -84,14 +91,52 @@ internal class GiftDeliveryListener(
                 it.idleDuration <= settings.maxIdle
         }
         try {
-            santa.deliverNext(playing, Instant.now())?.let { gift ->
-                gift.recipient.sendMessage(Component.text("Тебе подарок от Тайного Санты!", NamedTextColor.GREEN))
-                val message = if (gift.points > 0) "Твой подарок дошёл! +${gift.points} к рейтингу." else "Твой подарок дошёл!"
-                Bukkit.getPlayer(gift.donor)?.sendMessage(Component.text(message, NamedTextColor.GREEN))
+            santa.deliverNext(playing, Instant.now())?.let { giftDelivery ->
+                giftDelivery.recipient.sendMessage(Component.text("Тебе подарок от Тайного Санты!", NamedTextColor.GREEN))
+
+                val gift = santa.lastReceivedGift(giftDelivery.recipient.uniqueId)
+
+                val item = gift?.bundle?.let {
+                    ItemStack.deserializeBytes(it)
+                }
+
+                if (item != null) {
+                    playItemEffect(giftDelivery.recipient, item.clone(), Triple(Sound.BLOCK_AMETHYST_BLOCK_RESONATE, 1.0f, 1.0f))
+                }
+
+                val message = if (giftDelivery.points > 0) "Твой подарок дошёл! +${giftDelivery.points} к рейтингу." else "Твой подарок дошёл!"
+                Bukkit.getPlayer(giftDelivery.donor)?.sendMessage(Component.text(message, NamedTextColor.GREEN))
             }
         } catch (exception: Exception) {
             logger.log(Level.SEVERE, "Не удалось завершить вручение подарка", exception)
         }
+    }
+
+    private fun playItemEffect(player: Player, item: ItemStack, audio: Triple<Sound, Float, Float>) {
+        item.setData(
+            DataComponentTypes.DEATH_PROTECTION, DeathProtection.deathProtection().build()
+        )
+
+        val savedItem = Pair(player.inventory.heldItemSlot, player.inventory.getItem(player.inventory.heldItemSlot))
+
+        player.inventory.setItem(savedItem.component1(), item)
+
+        player.stopAllSounds()
+
+        player.sendEntityEffect(EntityEffect.PROTECTED_FROM_DEATH, player)
+
+        player.stopAllSounds()
+
+        plugin.server.scheduler.runTask(
+            plugin,
+            Runnable {
+                if (player.isOnline && !player.isDead) {
+                    player.inventory.setItem(savedItem.component1(), savedItem.component2())
+
+                    player.playSound(player.location, audio.component1(), audio.component2(), audio.component3())
+                }
+            }
+        )
     }
 
     private fun expireWaiting(now: Instant): Boolean = try {
