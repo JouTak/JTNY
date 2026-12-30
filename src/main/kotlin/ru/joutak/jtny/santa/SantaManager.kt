@@ -12,6 +12,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+import kotlin.random.Random
 
 internal data class GiftEstimate(
     val points: Long,
@@ -181,7 +182,7 @@ internal class SantaManager(
 
         val fewestReceived = eligible.minOf { it.received }
         val candidate = eligible.filter { it.received == fewestReceived }.random()
-        val gift = candidate.gifts.random()
+        val gift = pickGiftForDelivery(candidate.gifts)
         val remaining = eligible.asSequence().flatMap { it.gifts.asSequence() }.map { it.id }.toSet().size - 1
         val nextDelivery = now.plus(delivery.gap(remaining))
         val completed = handOver(
@@ -426,3 +427,9 @@ private fun GiftAssessment.toEstimate(maxBonusDays: Int): GiftEstimate = GiftEst
     pacingReduced = daily.pacingReduced,
     saturated = saturated,
 )
+
+internal fun pickGiftForDelivery(gifts: List<Gift>, random: Random = Random.Default): Gift {
+    val byDonor = gifts.groupBy { it.donor }
+    val donorGifts = byDonor.values.elementAt(random.nextInt(byDonor.size))
+    return donorGifts.minWith(compareBy<Gift>({ it.sentAt ?: Instant.EPOCH }, { it.id }))
+}

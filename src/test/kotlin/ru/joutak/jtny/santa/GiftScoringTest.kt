@@ -1,6 +1,9 @@
 package ru.joutak.jtny.santa
 
+import java.time.Instant
 import java.time.LocalDate
+import java.util.UUID
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -192,5 +195,32 @@ class GiftScoringTest {
 
         val saturatedPreview = engine.estimate(emptyList(), pending, mapOf("netherite" to 16L), day2)
         assertTrue(saturatedPreview.saturated)
+    }
+
+    @Test
+    fun deliverySelectionBalancesAcrossDonorsAndUsesFifoWithinDonor() {
+        val vasya = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val petya = UUID.fromString("00000000-0000-0000-0000-000000000002")
+        val baseTime = Instant.parse("2026-12-31T12:00:00Z")
+        val vasyaGift = Gift(UUID.randomUUID(), vasya, baseTime.plusSeconds(60), ByteArray(1), GiftStatus.QUEUED)
+        val petyaOldest = Gift(UUID.randomUUID(), petya, baseTime, ByteArray(1), GiftStatus.QUEUED)
+        val petyaRest = List(29) { idx ->
+            Gift(UUID.randomUUID(), petya, baseTime.plusSeconds(120L + idx), ByteArray(1), GiftStatus.QUEUED)
+        }
+        val queue = listOf(vasyaGift, petyaOldest) + petyaRest
+
+        val random = Random(42)
+        var vasyaPicked = 0
+        var petyaPicked = 0
+        repeat(200) {
+            val chosen = pickGiftForDelivery(queue, random)
+            if (chosen.donor == vasya) {
+                vasyaPicked++
+            } else {
+                petyaPicked++
+                assertEquals(petyaOldest.id, chosen.id, "Within a donor, the oldest queued gift should go first")
+            }
+        }
+        assertTrue(vasyaPicked in 70..130, "Expected ~50/50 split between donors, got vasya=$vasyaPicked petya=$petyaPicked")
     }
 }
