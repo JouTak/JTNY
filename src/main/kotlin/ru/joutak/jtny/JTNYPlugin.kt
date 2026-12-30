@@ -27,7 +27,6 @@ class JTNYPlugin : JavaPlugin() {
         val delivery: DeliverySettings,
         val values: GiftValues,
         val treeBlocks: Set<Material>,
-        val rankTiers: List<Long>,
         val timeZone: ZoneId,
     )
 
@@ -51,7 +50,7 @@ class JTNYPlugin : JavaPlugin() {
             loaded.values,
             loaded.timeZone,
         )
-        val tree = GiftTreeListener(santa, loaded.treeBlocks, loaded.rankTiers)
+        val tree = GiftTreeListener(santa, loaded.treeBlocks)
         val delivery = GiftDeliveryListener(santa, loaded.delivery, online, logger)
         val command = JTNYCommand(
             santa = santa,
@@ -66,7 +65,7 @@ class JTNYPlugin : JavaPlugin() {
                 val updated = loadRuntimeSettings(freshConfig)
                 santa.updateSettings(updated.pairCooldown, updated.giftLifetime, updated.delivery, updated.values, updated.timeZone)
                 delivery.updateSettings(updated.delivery)
-                tree.updateSettings(updated.treeBlocks, updated.rankTiers)
+                tree.updateSettings(updated.treeBlocks)
                 reloadConfig()
                 "Настройки и values.yml (v${updated.values.version}) перезагружены без остановки ивента."
             },
@@ -108,16 +107,12 @@ class JTNYPlugin : JavaPlugin() {
             material
         }.toSet()
         val timeZone = ZoneId.of(checkNotNull(source.getString("statistics-time-zone")))
-        val rankTiers = source.getLongList("rank-tiers").also { tiers ->
-            require(tiers.all { it > 0L }) { "rank-tiers должен содержать только положительные пороги" }
-        }.distinct().sorted()
         return RuntimeSettings(
             pairCooldown = readDuration(source, "pair-cooldown-minutes", "pair-cooldown-hours", defaultHours = 24),
             giftLifetime = Duration.ofHours(source.getLong("gift-lifetime-hours", 72)),
             delivery = settings,
             values = values,
             treeBlocks = treeBlocks,
-            rankTiers = rankTiers,
             timeZone = timeZone,
         )
     }

@@ -1,6 +1,7 @@
 package ru.joutak.jtny.listener
 
 import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.JoinConfiguration
 import net.kyori.adventure.text.format.NamedTextColor
 import org.bukkit.GameMode
 import org.bukkit.Material
@@ -16,12 +17,11 @@ import ru.joutak.jtny.santa.SantaManager
 internal class GiftTreeListener(
     private val santa: SantaManager,
     private var treeBlocks: Set<Material>,
-    private var rankTiers: List<Long> = emptyList(),
 ) : Listener {
-    fun updateSettings(treeBlocks: Set<Material>, rankTiers: List<Long>) {
+    fun updateSettings(treeBlocks: Set<Material>) {
         this.treeBlocks = treeBlocks
-        this.rankTiers = rankTiers
     }
+
     @EventHandler(priority = EventPriority.HIGHEST)
     fun onTreeClick(event: PlayerInteractEvent) {
         if (event.action != Action.RIGHT_CLICK_BLOCK || event.player.gameMode == GameMode.SPECTATOR || event.player.isDead) return
@@ -34,19 +34,16 @@ internal class GiftTreeListener(
 
         val rank = santa.rank(event.player.uniqueId)
         val message = if (rank == null) {
-            "У тебя пока нет очков."
+            Component.text("У тебя пока нет очков.", NamedTextColor.GOLD)
         } else {
-            buildString {
-                append("Место в рейтинге #${rank.place} · ${rank.points} оч.")
+            val lines = buildList {
+                add(Component.text("Место в рейтинге #${rank.place} · ${rank.points} оч.", NamedTextColor.GOLD))
                 if (rank.maxBonusDays > 0) {
-                    append(" · Активных дней: ${rank.bonusDays}/${rank.maxBonusDays}")
-                }
-                val nextTier = rankTiers.firstOrNull { it > rank.points }
-                if (nextTier != null) {
-                    append(" · До следующей ступени: ${nextTier - rank.points} оч.")
+                    add(Component.text("Бонус за подарки в разные дни: ${rank.bonusDays}/${rank.maxBonusDays}", NamedTextColor.GRAY))
                 }
             }
+            Component.join(JoinConfiguration.newlines(), lines)
         }
-        event.player.sendMessage(Component.text(message, NamedTextColor.GOLD))
+        event.player.sendMessage(message)
     }
 }
