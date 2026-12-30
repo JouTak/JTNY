@@ -4,7 +4,11 @@ import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.format.NamedTextColor
 import net.kyori.adventure.text.format.TextDecoration
 import org.bukkit.GameMode
+import org.bukkit.Material
 import org.bukkit.NamespacedKey
+import org.bukkit.Particle
+import org.bukkit.Sound
+import org.bukkit.entity.ItemDisplay
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
@@ -17,14 +21,22 @@ import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.meta.BundleMeta
 import org.bukkit.inventory.view.AnvilView
 import org.bukkit.persistence.PersistentDataType
+import org.bukkit.plugin.java.JavaPlugin
+import org.bukkit.scheduler.BukkitRunnable
+import org.bukkit.scheduler.BukkitTask
+import org.bukkit.util.Transformation
+import org.joml.Quaternionf
 import ru.joutak.jtny.santa.SantaManager
 import java.util.logging.Level
 import java.util.logging.Logger
+import kotlin.math.PI
+import kotlin.math.sin
 
 internal class GiftAnvilListener(
     private val santa: SantaManager,
     private val previewKey: NamespacedKey,
     private val logger: Logger,
+    private val plugin: JavaPlugin,
 ) : Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     fun onAnvilPrepare(event: PrepareAnvilEvent) {
@@ -41,6 +53,8 @@ internal class GiftAnvilListener(
         val preview = updatePreview(result, points)
         if (preview !== result) event.result = preview
     }
+
+    private val animations = mutableMapOf<Triple<Int, Int, Int>, Pair<BukkitTask, ItemDisplay>>()
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun onAnvilClick(event: InventoryClickEvent) {
@@ -92,6 +106,108 @@ internal class GiftAnvilListener(
             "Подарок отправлен!"
         }
         player.sendMessage(Component.text(message, NamedTextColor.GREEN))
+
+        val anvilBlock = view.topInventory.location?.block
+
+        if (anvilBlock != null) {
+            val loc = anvilBlock.location.clone().add(0.5, 1.5, 0.5)
+
+            val display = loc.world.spawn(loc, ItemDisplay::class.java) {
+                it.setItemStack(getAccordingBundleImage(result.type))
+                it.itemDisplayTransform = ItemDisplay.ItemDisplayTransform.GROUND
+                it.isPersistent = false
+                it.interpolationDelay = 0
+                it.interpolationDuration = 2
+                it.isGlowing = true
+            }
+
+            val blockLoc = anvilBlock.location.toBlockLocation()
+
+            val id = Triple(blockLoc.blockX, blockLoc.blockY, blockLoc.blockZ)
+
+            val previous = animations.remove(id)
+
+            var delay = 0L
+
+            if (previous != null) {
+                previous.first.cancel()
+
+                animationEnd(previous.second)
+
+                delay += 2L
+            }
+
+            val task = playSendAnimation(display, id).runTaskTimer(plugin, delay, 2L)
+
+            animations[id] = Pair(task, display)
+        }
+    }
+
+    private fun getAccordingBundleImage(type: Material): ItemStack {
+        val item = ItemStack(type, 1)
+
+        return item
+    }
+
+    private fun playSendAnimation(_display: ItemDisplay, _id: Triple<Int, Int, Int>) = object : BukkitRunnable() {
+
+        val display = _display
+
+        val startY = _display.y
+
+        val id = _id
+
+        var tick = 8 * 20L
+
+        override fun run() {
+            if (tick <= 0) {
+                cancel()
+
+                animations.remove(id)
+
+                animationEnd(display)
+
+                return
+            }
+
+            val y = 0.25 * sin(2 * PI * tick / 40)
+
+            display.teleport(
+                display.location.clone().apply {
+                    this.y = y + startY
+                }
+            )
+
+            val angle = (2 * PI * tick / 40).toFloat()
+
+            display.transformation = Transformation(
+                display.transformation.translation,
+                Quaternionf().rotationY(angle),
+                display.transformation.scale,
+                display.transformation.rightRotation
+            )
+
+            tick -= 2L
+        }
+    }
+
+    private fun animationEnd(display: ItemDisplay) {
+        display.world.spawnParticle(
+            Particle.PORTAL,
+            display.location,
+            30,
+            0.3, 0.5, 0.1,
+            0.1
+        )
+
+        display.world.playSound(
+            display.location,
+            Sound.ENTITY_ENDERMAN_TELEPORT,
+            0.75f,
+            1.0f
+        )
+
+        display.remove()
     }
 
     private fun giftBundle(view: AnvilView, result: ItemStack): ItemStack? {
