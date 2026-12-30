@@ -25,7 +25,7 @@ internal data class GiftEstimate(
 
 internal data class GiftReservation(val id: UUID, val estimate: GiftEstimate)
 internal data class GiftDelivery(val id: UUID, val recipient: Player, val donor: UUID, val points: Long, val dailyBonus: Long = 0)
-internal data class GiftRank(val place: Int, val points: Long, val bonusDays: Int = 0, val maxBonusDays: Int = 0)
+internal data class GiftRank(val place: Int, val points: Long, val bonusPoints: Long = 0)
 internal data class LeaderboardEntry(val donor: UUID, val place: Int, val points: Long, val deliveredCount: Int)
 internal data class PlayerDeliveryStatus(val player: Player, val eligibleGifts: Int, val blocker: DeliveryBlocker?)
 
@@ -224,12 +224,10 @@ internal class SantaManager(
             .fold(0L) { total, gift -> total + checkNotNull(gift.points) }
         val points = scores[player] ?: 0L
         if (points == 0L) return null
-        val bonusDays = delivered.asSequence()
-            .filter { it.donor == player && it.dailyBonus > 0L }
-            .map { giftDay(it, it.deliveredAt ?: Instant.EPOCH) }
-            .toSet()
-            .size
-        return GiftRank(1 + scores.values.count { it > points }, points, bonusDays, values.daily.maxBonusDays)
+        val bonusPoints = delivered.asSequence()
+            .filter { it.donor == player }
+            .sumOf { it.dailyBonus }
+        return GiftRank(1 + scores.values.count { it > points }, points, bonusPoints)
     }
 
     fun prepareGift(player: Player, bundle: ItemStack): GiftReservation {

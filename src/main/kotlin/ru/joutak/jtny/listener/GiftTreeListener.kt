@@ -38,8 +38,8 @@ internal class GiftTreeListener(
         } else {
             val lines = buildList {
                 add(Component.text("Место в рейтинге #${rank.place} · ${rank.points} оч.", NamedTextColor.GOLD))
-                if (rank.maxBonusDays > 0) {
-                    add(Component.text("Бонус за подарки в разные дни: ${rank.bonusDays}/${rank.maxBonusDays}", NamedTextColor.GRAY))
+                if (rank.bonusPoints > 0) {
+                    add(Component.text("Из них +${rank.bonusPoints} оч. бонусом за подарки в разные дни", NamedTextColor.GRAY))
                 }
             }
             Component.join(JoinConfiguration.newlines(), lines)
