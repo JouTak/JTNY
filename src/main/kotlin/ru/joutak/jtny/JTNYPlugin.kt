@@ -11,6 +11,7 @@ import ru.joutak.jtny.command.JTNYCommand
 import ru.joutak.jtny.listener.GiftAnvilListener
 import ru.joutak.jtny.listener.GiftDeliveryListener
 import ru.joutak.jtny.listener.GiftTreeListener
+import ru.joutak.jtny.listener.SnowListener
 import ru.joutak.jtny.santa.DeliverySettings
 import ru.joutak.jtny.santa.GiftValues
 import ru.joutak.jtny.santa.OnlineStatistics
@@ -63,6 +64,7 @@ class JTNYPlugin : JavaPlugin() {
         server.pluginManager.registerEvents(GiftAnvilListener(santa, NamespacedKey(this, "score_preview"), logger), this)
         server.pluginManager.registerEvents(tree, this)
         server.pluginManager.registerEvents(delivery, this)
+        server.pluginManager.registerEvents(SnowListener(santa), this)
         server.scheduler.runTaskTimer(this, Runnable { delivery.tick(server.onlinePlayers) }, 1L, 600L)
         lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) {
             it.registrar().register(command.create(), "Управление Тайным Сантой")
