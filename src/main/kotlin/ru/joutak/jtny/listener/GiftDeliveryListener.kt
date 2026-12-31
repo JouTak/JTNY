@@ -316,17 +316,14 @@ internal class GiftDeliveryListener(
                     return
                 }
                 val loc = player.location
-                loc.world.spawnParticle(
-                    Particle.SNOWFLAKE,
-                    loc.x,
-                    loc.y + 1.4,
-                    loc.z,
-                    6,
-                    0.9,
-                    0.7,
-                    0.9,
-                    0.02,
-                )
+                repeat(5) {
+                    val angle = Math.random() * Math.PI * 2.0
+                    val radius = 0.8 + Math.random() * 1.4
+                    val sx = loc.x + kotlin.math.cos(angle) * radius
+                    val sy = loc.y + 2.0 + Math.random() * 1.2
+                    val sz = loc.z + kotlin.math.sin(angle) * radius
+                    loc.world.spawnParticle(Particle.SNOWFLAKE, sx, sy, sz, 0, 0.02, -0.12, 0.01, 1.0)
+                }
                 chimePitches[step]?.let { pitch ->
                     player.playSound(loc, Sound.BLOCK_NOTE_BLOCK_CHIME, 0.45f, pitch)
                 }

@@ -34,6 +34,7 @@ class JTNYPlugin : JavaPlugin() {
 
     private var database: HikariDataSource? = null
     private var anvilListener: GiftAnvilListener? = null
+    private var atmosphereListener: WinterAtmosphereListener? = null
 
     override fun onEnable() {
         saveDefaultConfig()
@@ -55,7 +56,8 @@ class JTNYPlugin : JavaPlugin() {
         )
         val tree = GiftTreeListener(santa, loaded.treeBlocks)
         val delivery = GiftDeliveryListener(santa, loaded.delivery, online, logger, this)
-        val atmosphere = WinterAtmosphereListener(santa, this)
+        val atmosphere = WinterAtmosphereListener(santa, this, logger)
+        atmosphereListener = atmosphere
         val command = JTNYCommand(
             santa = santa,
             delivery = delivery,
@@ -84,7 +86,7 @@ class JTNYPlugin : JavaPlugin() {
         server.pluginManager.registerEvents(SnowListener(santa), this)
         server.pluginManager.registerEvents(atmosphere, this)
         server.scheduler.runTaskTimer(this, Runnable { delivery.tick(server.onlinePlayers) }, 1L, 600L)
-        server.scheduler.runTaskTimer(this, Runnable { atmosphere.tick(server.onlinePlayers) }, 20L, 6L)
+        server.scheduler.runTaskTimer(this, Runnable { atmosphere.tick(server.onlinePlayers) }, 20L, 2L)
         lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) {
             it.registrar().register(command.create(), "Управление Тайным Сантой")
         }
@@ -93,6 +95,8 @@ class JTNYPlugin : JavaPlugin() {
     }
 
     override fun onDisable() {
+        atmosphereListener?.cleanup(server.onlinePlayers)
+        atmosphereListener = null
         anvilListener?.cleanup()
         anvilListener = null
         database?.close()
