@@ -16,6 +16,7 @@ import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import ru.joutak.jtny.listener.ExpireAndReturnResult
 import ru.joutak.jtny.listener.GiftDeliveryListener
+import ru.joutak.jtny.listener.WinterAtmosphereListener
 import ru.joutak.jtny.santa.ForceDeliveryResult
 import ru.joutak.jtny.santa.GiftLookup
 import ru.joutak.jtny.santa.GiftStatus
@@ -33,6 +34,7 @@ internal class JTNYCommand(
     private val santa: SantaManager,
     private val delivery: GiftDeliveryListener,
     private val online: OnlineStatistics,
+    private val atmosphere: WinterAtmosphereListener,
     private val reload: () -> String,
     private val logger: Logger,
 ) {
@@ -41,7 +43,10 @@ internal class JTNYCommand(
     private val firstCorners = mutableMapOf<UUID, TreeBlock>()
 
     fun create(): LiteralCommandNode<CommandSourceStack> {
+        val isAdmin: (CommandSourceStack) -> Boolean = { it.sender.hasPermission("joutak.newyear.admin") }
+
         val giftsNode = Commands.literal("gifts")
+            .requires(isAdmin)
             .executes { gifts(it.source.sender, null, "all", 1) }
             .then(
                 Commands.literal("all")
@@ -64,21 +69,27 @@ internal class JTNYCommand(
         }
 
         return Commands.literal("jtny")
-            .requires { it.sender.hasPermission("joutak.newyear.admin") }
-            .executes { help(it.source.sender) }
-            .then(Commands.literal("help").executes { help(it.source.sender) })
-            .then(Commands.literal("start").executes { update(it.source.sender, true) })
-            .then(Commands.literal("stop").executes { update(it.source.sender, false) })
-            .then(Commands.literal("reload").executes { reloadSettings(it.source.sender) })
+            .executes { root(it.source.sender) }
+            .then(
+                Commands.literal("snow")
+                    .requires { it.sender is Player }
+                    .executes { toggleSnow(it.source.sender) },
+            )
+            .then(Commands.literal("help").requires(isAdmin).executes { help(it.source.sender) })
+            .then(Commands.literal("start").requires(isAdmin).executes { update(it.source.sender, true) })
+            .then(Commands.literal("stop").requires(isAdmin).executes { update(it.source.sender, false) })
+            .then(Commands.literal("reload").requires(isAdmin).executes { reloadSettings(it.source.sender) })
             .then(
                 Commands.literal("settree")
+                    .requires(isAdmin)
                     .executes { setTree(it.source.sender, TreeSelection.SINGLE) }
                     .then(Commands.literal("pos1").executes { setTree(it.source.sender, TreeSelection.FIRST) })
                     .then(Commands.literal("pos2").executes { setTree(it.source.sender, TreeSelection.SECOND) }),
             )
-            .then(Commands.literal("status").executes { status(it.source.sender) })
+            .then(Commands.literal("status").requires(isAdmin).executes { status(it.source.sender) })
             .then(
                 Commands.literal("queue")
+                    .requires(isAdmin)
                     .executes { queue(it.source.sender, 1) }
                     .then(
                         Commands.argument("page", IntegerArgumentType.integer(1))
@@ -88,6 +99,7 @@ internal class JTNYCommand(
             .then(giftsNode)
             .then(
                 Commands.literal("gift")
+                    .requires(isAdmin)
                     .then(
                         Commands.argument("id", StringArgumentType.word())
                             .suggests { _, builder -> suggestGiftIds(builder, onlyQueued = false) }
@@ -96,16 +108,18 @@ internal class JTNYCommand(
             )
             .then(
                 Commands.literal("top")
+                    .requires(isAdmin)
                     .executes { top(it.source.sender, 10) }
                     .then(
                         Commands.argument("limit", IntegerArgumentType.integer(1, 50))
                             .executes { top(it.source.sender, IntegerArgumentType.getInteger(it, "limit")) },
                     ),
             )
-            .then(Commands.literal("stats").executes { stats(it.source.sender) })
-            .then(Commands.literal("skip").executes { skip(it.source.sender) })
+            .then(Commands.literal("stats").requires(isAdmin).executes { stats(it.source.sender) })
+            .then(Commands.literal("skip").requires(isAdmin).executes { skip(it.source.sender) })
             .then(
                 Commands.literal("deliver")
+                    .requires(isAdmin)
                     .executes { deliver(it.source.sender, targetName = null, allowSelf = false) }
                     .then(
                         Commands.argument("player", StringArgumentType.word())
@@ -119,6 +133,7 @@ internal class JTNYCommand(
             )
             .then(
                 Commands.literal("expire")
+                    .requires(isAdmin)
                     .executes { expire(it.source.sender, giftQuery = null) }
                     .then(
                         Commands.argument("id", StringArgumentType.word())
@@ -127,6 +142,24 @@ internal class JTNYCommand(
                     ),
             )
             .build()
+    }
+
+    private fun root(sender: CommandSender): Int {
+        if (sender.hasPermission("joutak.newyear.admin")) return help(sender)
+        sender.sendMessage(Component.text("Используй /jtny snow, чтобы включить или выключить новогодний снегопад.", NamedTextColor.GRAY))
+        return SINGLE_SUCCESS
+    }
+
+    private fun toggleSnow(sender: CommandSender): Int {
+        val player = sender as? Player ?: return 0
+        val enabled = atmosphere.toggleSnow(player)
+        val message = when {
+            enabled && santa.running -> "Новогодний снегопад включён."
+            enabled -> "Новогодний снегопад включён (будет идти во время ивента)."
+            else -> "Новогодний снегопад выключен. Вернуть: /jtny snow."
+        }
+        player.sendMessage(Component.text(message, if (enabled) NamedTextColor.AQUA else NamedTextColor.GRAY))
+        return SINGLE_SUCCESS
     }
 
     private fun help(sender: CommandSender): Int {

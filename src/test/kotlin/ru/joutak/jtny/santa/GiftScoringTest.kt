@@ -292,4 +292,12 @@ class GiftScoringTest {
         assertEquals(Duration.ofMinutes(90), settings.recipientCooldown(2))
         assertEquals(Duration.ofMinutes(30), settings.recipientCooldown(15))
     }
+
+    @Test
+    fun deliveryMilestonesMatchExpectedServerThresholds() {
+        val expected = setOf(10, 25, 50, 75, 100, 150, 200, 250)
+        for (n in 0..260) {
+            assertEquals(n in expected, isDeliveryMilestone(n), "Milestone mismatch for count=$n")
+        }
+    }
 }

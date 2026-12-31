@@ -13,6 +13,7 @@ import ru.joutak.jtny.listener.GiftAnvilListener
 import ru.joutak.jtny.listener.GiftDeliveryListener
 import ru.joutak.jtny.listener.GiftTreeListener
 import ru.joutak.jtny.listener.SnowListener
+import ru.joutak.jtny.listener.WinterAtmosphereListener
 import ru.joutak.jtny.santa.DeliverySettings
 import ru.joutak.jtny.santa.GiftValues
 import ru.joutak.jtny.santa.OnlineStatistics
@@ -54,10 +55,12 @@ class JTNYPlugin : JavaPlugin() {
         )
         val tree = GiftTreeListener(santa, loaded.treeBlocks)
         val delivery = GiftDeliveryListener(santa, loaded.delivery, online, logger, this)
+        val atmosphere = WinterAtmosphereListener(santa, this)
         val command = JTNYCommand(
             santa = santa,
             delivery = delivery,
             online = online,
+            atmosphere = atmosphere,
             reload = {
                 val configFile = dataFolder.resolve("config.yml")
                 val freshConfig = YamlConfiguration().apply {
@@ -79,7 +82,9 @@ class JTNYPlugin : JavaPlugin() {
         server.pluginManager.registerEvents(tree, this)
         server.pluginManager.registerEvents(delivery, this)
         server.pluginManager.registerEvents(SnowListener(santa), this)
+        server.pluginManager.registerEvents(atmosphere, this)
         server.scheduler.runTaskTimer(this, Runnable { delivery.tick(server.onlinePlayers) }, 1L, 600L)
+        server.scheduler.runTaskTimer(this, Runnable { atmosphere.tick(server.onlinePlayers) }, 20L, 6L)
         lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) {
             it.registrar().register(command.create(), "Управление Тайным Сантой")
         }

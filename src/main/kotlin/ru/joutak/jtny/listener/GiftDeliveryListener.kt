@@ -8,6 +8,7 @@ import org.bukkit.Bukkit
 import org.bukkit.EntityEffect
 import org.bukkit.GameMode
 import org.bukkit.Material
+import org.bukkit.Particle
 import org.bukkit.Sound
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
@@ -18,6 +19,7 @@ import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
+import org.bukkit.scheduler.BukkitRunnable
 import ru.joutak.jtny.santa.DeliverySettings
 import ru.joutak.jtny.santa.ExpireGiftResult
 import ru.joutak.jtny.santa.ForceDeliveryResult
@@ -26,6 +28,7 @@ import ru.joutak.jtny.santa.GiftStatus
 import ru.joutak.jtny.santa.OnlineStatistics
 import ru.joutak.jtny.santa.PlayerDeliveryStatus
 import ru.joutak.jtny.santa.SantaManager
+import ru.joutak.jtny.santa.isDeliveryMilestone
 import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
@@ -272,6 +275,10 @@ internal class GiftDeliveryListener(
             else -> "Твой подарок дошёл!"
         }
         Bukkit.getPlayer(gift.donor)?.sendMessage(Component.text(message, NamedTextColor.GREEN))
+        val totalDelivered = santa.deliveredCount()
+        if (isDeliveryMilestone(totalDelivered)) {
+            Bukkit.broadcast(Component.text("Тайный Санта уже вручил $totalDelivered подарков!", NamedTextColor.GOLD))
+        }
     }
 
     private fun playDeliveryEffect(player: Player, bundleType: Material) {
@@ -298,6 +305,34 @@ internal class GiftDeliveryListener(
                 }
             },
         )
+
+        object : BukkitRunnable() {
+            private var step = 0
+            private val chimePitches = mapOf(0 to 1.0f, 3 to 1.25f, 6 to 1.5f)
+
+            override fun run() {
+                if (!player.isOnline || player.isDead || step >= 25) {
+                    cancel()
+                    return
+                }
+                val loc = player.location
+                loc.world.spawnParticle(
+                    Particle.SNOWFLAKE,
+                    loc.x,
+                    loc.y + 1.4,
+                    loc.z,
+                    6,
+                    0.9,
+                    0.7,
+                    0.9,
+                    0.02,
+                )
+                chimePitches[step]?.let { pitch ->
+                    player.playSound(loc, Sound.BLOCK_NOTE_BLOCK_CHIME, 0.45f, pitch)
+                }
+                step++
+            }
+        }.runTaskTimer(plugin, 0L, 4L)
     }
 
     private fun expireWaiting(now: Instant): Boolean = try {

@@ -113,6 +113,10 @@ internal class SantaManager(
     val running: Boolean
         get() = state.running
 
+    fun queuedCount(): Int = state.gifts.values.count { it.status == GiftStatus.QUEUED }
+
+    fun deliveredCount(): Int = state.gifts.values.count { it.status == GiftStatus.DELIVERED }
+
     val tree: TreeRegion?
         get() = state.tree
 
@@ -864,3 +868,6 @@ internal fun capRecipientCooldown(stored: Instant, handedAt: Instant?, maxCooldo
     val ceiling = handedAt?.plus(maxCooldown) ?: return stored
     return if (stored.isAfter(ceiling)) ceiling else stored
 }
+
+internal fun isDeliveryMilestone(deliveredCount: Int): Boolean =
+    deliveredCount in setOf(10, 25, 50, 75, 100) || (deliveredCount > 100 && deliveredCount % 50 == 0)

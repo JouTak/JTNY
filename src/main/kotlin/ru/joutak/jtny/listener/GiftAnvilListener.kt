@@ -220,6 +220,16 @@ internal class GiftAnvilListener(
                 display.transformation.rightRotation
             )
 
+            display.world.spawnParticle(
+                Particle.SNOWFLAKE,
+                display.location,
+                2,
+                0.45,
+                0.35,
+                0.45,
+                0.01,
+            )
+
             tick -= 2L
         }
     }
