@@ -10,12 +10,14 @@ import org.bukkit.OfflinePlayer
 import org.bukkit.block.Block
 import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
+import org.bukkit.inventory.meta.BundleMeta
 import org.bukkit.persistence.PersistentDataType
 import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.ArrayDeque
 import java.util.UUID
 import kotlin.random.Random
 
@@ -38,6 +40,12 @@ internal data class GiftDelivery(
     val bundleType: Material = Material.BUNDLE,
 )
 internal data class GiftRank(val place: Int, val points: Long, val bonusPoints: Long = 0)
+internal data class PlayerSantaStats(
+    val rank: GiftRank?,
+    val deliveredCount: Int,
+    val queuedCount: Int,
+    val returnPendingCount: Int = 0,
+)
 internal data class LeaderboardEntry(val donor: UUID, val place: Int, val points: Long, val deliveredCount: Int)
 internal data class PlayerDeliveryStatus(val player: Player, val eligibleGifts: Int, val blocker: DeliveryBlocker?)
 
@@ -106,6 +114,10 @@ internal class SantaManager(
 
     val running: Boolean
         get() = state.running
+
+    fun queuedCount(): Int = state.gifts.values.count { it.status == GiftStatus.QUEUED }
+
+    fun deliveredCount(): Int = state.gifts.values.count { it.status == GiftStatus.DELIVERED }
 
     val tree: TreeRegion?
         get() = state.tree
@@ -252,6 +264,19 @@ internal class SantaManager(
         return meta.hasCustomModelData() && meta.customModelData in bundleModelIds
     }
 
+    fun containsReceivedGift(item: ItemStack): Boolean {
+        val pending = ArrayDeque<ItemStack>()
+        pending.add(item)
+        while (pending.isNotEmpty()) {
+            val current = pending.removeFirst()
+            if (current.isEmpty) continue
+            if (isReceivedGift(current)) return true
+            val meta = current.itemMeta as? BundleMeta ?: continue
+            if (meta.hasItems()) pending.addAll(meta.items)
+        }
+        return false
+    }
+
     fun setTree(first: TreeBlock, second: TreeBlock) {
         refresh()
         save(state.copy(tree = TreeRegion(first, second)))
@@ -275,10 +300,18 @@ internal class SantaManager(
         return GiftRank(1 + scores.values.count { it > points }, points, bonusPoints)
     }
 
+    fun playerStats(player: UUID): PlayerSantaStats {
+        val own = state.gifts.values.filter { it.donor == player }
+        val deliveredCount = own.count { it.status == GiftStatus.DELIVERED }
+        val queuedCount = own.count { it.status == GiftStatus.QUEUED || it.status == GiftStatus.DELIVERING }
+        val returnPendingCount = own.count { it.status == GiftStatus.RETURN_PENDING || it.status == GiftStatus.RETURNING }
+        return PlayerSantaStats(rank(player), deliveredCount, queuedCount, returnPendingCount)
+    }
+
     fun prepareGift(player: Player, bundle: ItemStack): GiftReservation {
         refresh()
         check(running) { "Тайный Санта остановлен" }
-        require(!isReceivedGift(bundle)) { "Полученный подарок нельзя отправить повторно" }
+        require(!containsReceivedGift(bundle)) { "Полученный подарок нельзя отправить повторно" }
         recoverTransfer(player)
         val now = Instant.now()
         val gift = Gift(
@@ -311,23 +344,32 @@ internal class SantaManager(
         }
 
         val next = state.nextDeliveryAt
-        if (!skipWait && next != null && now.isBefore(next)) return null
-
         val context = deliveryContext(players, queued, now)
         val eligible = context.candidates.filter { candidate ->
             cooldownUntil(candidate.player.uniqueId, candidate.lastDelivery, context, now) == null
         }
         if (eligible.isEmpty()) return null
-        if (!skipWait && next == null) {
-            save(state.copy(nextDeliveryAt = now.plus(delivery.minGap)))
-            return null
+
+        val eligibleGifts = eligible.asSequence().flatMap { it.gifts.asSequence() }.map { it.id }.toSet().size
+        if (!skipWait) {
+            if (next == null) {
+                save(state.copy(nextDeliveryAt = now.plus(delivery.minGap)))
+                return null
+            }
+            val currentGap = delivery.gap(eligibleGifts, context.candidates.size)
+            val lastDelivered = state.gifts.values.asSequence()
+                .filter { it.status == GiftStatus.DELIVERED }
+                .mapNotNull { it.deliveredAt }
+                .maxOrNull()
+            val effectiveNext = if (lastDelivered != null) minOf(next, lastDelivered.plus(currentGap)) else next
+            if (now.isBefore(effectiveNext)) return null
         }
 
         val fewestReceived = eligible.minOf { it.received }
         val candidate = eligible.filter { it.received == fewestReceived }.random()
         val gift = pickGiftForDelivery(candidate.gifts)
-        val remaining = eligible.asSequence().flatMap { it.gifts.asSequence() }.map { it.id }.toSet().size - 1
-        val nextDelivery = now.plus(delivery.gap(remaining))
+        val remaining = eligibleGifts - 1
+        val nextDelivery = if (remaining > 0) now.plus(delivery.gap(remaining, context.candidates.size)) else null
         val handed = handOver(
             candidate.player,
             candidate.slot,
@@ -439,7 +481,7 @@ internal class SantaManager(
                     recipient = target.uniqueId,
                     recipientEligibleAt = now.plus(cooldown),
                 ),
-                if (remaining > 0) now.plus(delivery.gap(remaining)) else null,
+                if (remaining > 0) now.plus(delivery.gap(remaining, players.size)) else null,
             )
             val completed = handed.gift
             return ForceDeliveryResult.Delivered(
@@ -486,7 +528,7 @@ internal class SantaManager(
                 recipient = candidate.player.uniqueId,
                 recipientEligibleAt = now.plus(cooldown),
             ),
-            if (remaining > 0) now.plus(delivery.gap(remaining)) else null,
+            if (remaining > 0) now.plus(delivery.gap(remaining, readyPlayers.size)) else null,
         )
         val completed = handed.gift
         return ForceDeliveryResult.Delivered(
@@ -549,7 +591,7 @@ internal class SantaManager(
         for (gift in state.gifts.values) {
             val recipient = gift.recipient ?: continue
             val eligibleAt = gift.recipientEligibleAt ?: continue
-            if (gift.status != GiftStatus.DELIVERED && gift.status != GiftStatus.BLOCKED) continue
+            if (gift.status != GiftStatus.BLOCKED) continue
             val effective = capRecipientCooldown(eligibleAt, gift.deliveredAt ?: gift.transferAt, delivery.soloCooldown)
             if (effective.isAfter(now)) {
                 coolingDownUntil.merge(recipient, effective) { current, added -> if (added.isAfter(current)) added else current }
@@ -648,6 +690,8 @@ internal class SantaManager(
                 check(!it.isEmpty)
                 if (gift.status == GiftStatus.DELIVERING) {
                     valuedBundles.getOrPut(gift.id) { values.quantities(it) }
+                }
+                if ((gift.status == GiftStatus.DELIVERING || gift.status == GiftStatus.RETURNING) && !isReceivedGift(it)) {
                     val donorName = Bukkit.getPlayer(gift.donor)?.name
                         ?: Bukkit.getOfflinePlayer(gift.donor).name
                         ?: gift.donor.toString().take(8)
@@ -839,3 +883,6 @@ internal fun capRecipientCooldown(stored: Instant, handedAt: Instant?, maxCooldo
     val ceiling = handedAt?.plus(maxCooldown) ?: return stored
     return if (stored.isAfter(ceiling)) ceiling else stored
 }
+
+internal fun isDeliveryMilestone(deliveredCount: Int): Boolean =
+    deliveredCount in setOf(10, 25, 50, 75, 100) || (deliveredCount > 100 && deliveredCount % 50 == 0)

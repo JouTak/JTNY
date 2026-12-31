@@ -1,5 +1,6 @@
 package ru.joutak.jtny.santa
 
+import java.math.BigInteger
 import java.time.Duration
 
 internal data class DeliverySettings(
@@ -19,8 +20,14 @@ internal data class DeliverySettings(
         }
     }
 
-    fun gap(eligibleGifts: Int): Duration =
-        spread.dividedBy(eligibleGifts.coerceAtLeast(1).toLong()).coerceIn(minGap, maxGap)
+    fun gap(eligibleGifts: Int, compatiblePlayers: Int = 1): Duration {
+        val gifts = eligibleGifts.coerceAtLeast(1).toLong()
+        val scaledMillis = BigInteger.valueOf(spread.toMillis())
+            .multiply(BigInteger.valueOf(recipientCooldown(compatiblePlayers).toMillis()))
+            .divide(BigInteger.valueOf(gifts).multiply(BigInteger.valueOf(soloCooldown.toMillis())))
+            .longValueExact()
+        return Duration.ofMillis(scaledMillis).coerceIn(minGap, maxGap)
+    }
 
     fun recipientCooldown(compatiblePlayers: Int): Duration =
         soloCooldown.dividedBy(compatiblePlayers.coerceAtLeast(1).toLong()).coerceAtLeast(minRecipientCooldown)

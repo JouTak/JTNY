@@ -10,6 +10,7 @@ project.version = version
 plugins {
     alias(libs.plugins.kotlinJvm)
     alias(libs.plugins.shadow)
+    id("io.papermc.paperweight.userdev") version "2.0.0-beta.21"
 }
 
 val javaVersion = libs.versions.jdk.get().toInt()
@@ -23,6 +24,7 @@ dependencies {
     compileOnly(libs.kotlin)
     compileOnly(libs.paper)
     compileOnly(libs.hikari)
+    paperweight.paperDevBundle(libs.versions.paper.get())
     testImplementation(kotlin("test"))
 }
 
