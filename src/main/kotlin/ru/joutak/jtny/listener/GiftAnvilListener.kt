@@ -42,6 +42,10 @@ internal class GiftAnvilListener(
 ) : Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     fun onAnvilPrepare(event: PrepareAnvilEvent) {
+        if (hasReceivedGift(event.view)) {
+            event.result = null
+            return
+        }
         val result = event.result ?: return
         val bundle = if (santa.running) giftBundle(event.view, result) else null
         val estimate = bundle?.let {
@@ -73,6 +77,12 @@ internal class GiftAnvilListener(
         if (event.slotType != SlotType.RESULT) return
         val view = event.view as? AnvilView ?: return
         val player = event.whoClicked as? Player ?: return
+        if (hasReceivedGift(view)) {
+            event.isCancelled = true
+            view.topInventory.result = null
+            player.sendMessage(Component.text("Подарочный носочек нельзя переименовать.", NamedTextColor.RED))
+            return
+        }
         val result = event.currentItem ?: return
         val bundle = if (santa.running) giftBundle(view, result) else null
         if (bundle == null) {
@@ -232,6 +242,11 @@ internal class GiftAnvilListener(
         )
 
         display.remove()
+    }
+
+    private fun hasReceivedGift(view: AnvilView): Boolean {
+        val inventory = view.topInventory
+        return listOfNotNull(inventory.firstItem, inventory.secondItem).any(santa::isReceivedGift)
     }
 
     private fun giftBundle(view: AnvilView, result: ItemStack): ItemStack? {
