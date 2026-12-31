@@ -134,6 +134,7 @@ internal class SantaManager(
         this.values = values
         this.timeZone = timeZone
         valuedBundles.clear()
+        needsReload = true
     }
 
     private fun refresh() {
@@ -548,8 +549,10 @@ internal class SantaManager(
         for (gift in state.gifts.values) {
             val recipient = gift.recipient ?: continue
             val eligibleAt = gift.recipientEligibleAt ?: continue
-            if ((gift.status == GiftStatus.DELIVERED || gift.status == GiftStatus.BLOCKED) && eligibleAt.isAfter(now)) {
-                coolingDownUntil.merge(recipient, eligibleAt) { current, added -> if (added.isAfter(current)) added else current }
+            if (gift.status != GiftStatus.DELIVERED && gift.status != GiftStatus.BLOCKED) continue
+            val effective = capRecipientCooldown(eligibleAt, gift.deliveredAt ?: gift.transferAt, delivery.soloCooldown)
+            if (effective.isAfter(now)) {
+                coolingDownUntil.merge(recipient, effective) { current, added -> if (added.isAfter(current)) added else current }
             }
         }
         return DeliveryContext(queued, received, recentPartners, reserved, candidates, recipientCooldown, coolingDownUntil)
@@ -809,4 +812,9 @@ internal fun pickGiftForDelivery(gifts: List<Gift>, random: Random = Random.Defa
     val byDonor = gifts.groupBy { it.donor }
     val donorGifts = byDonor.values.elementAt(random.nextInt(byDonor.size))
     return donorGifts.minWith(compareBy<Gift>({ it.sentAt ?: Instant.EPOCH }, { it.id }))
+}
+
+internal fun capRecipientCooldown(stored: Instant, handedAt: Instant?, maxCooldown: Duration): Instant {
+    val ceiling = handedAt?.plus(maxCooldown) ?: return stored
+    return if (stored.isAfter(ceiling)) ceiling else stored
 }

@@ -1,5 +1,6 @@
 package ru.joutak.jtny.santa
 
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
@@ -243,5 +244,19 @@ class GiftScoringTest {
         assertEquals(0L, nextOnSameDay.daily.bonusAwarded, "Already-earned daily bonus must not trigger twice after reload")
         assertFalse(nextOnSameDay.daily.pacingReduced, "Raised daily cap should immediately relieve pacing on same day")
         assertTrue(nextOnSameDay.points >= 40L, "New gift should get full points under updated daily cap, got ${nextOnSameDay.points}")
+    }
+
+    @Test
+    fun storedRecipientCooldownIsCappedByCurrentSoloCooldown() {
+        val deliveredAt = Instant.parse("2026-12-31T05:30:00Z")
+        val misconfigured = deliveredAt.plus(Duration.ofHours(180))
+        val newSolo = Duration.ofHours(3)
+
+        assertEquals(deliveredAt.plus(newSolo), capRecipientCooldown(misconfigured, deliveredAt, newSolo))
+
+        val normalStored = deliveredAt.plus(Duration.ofHours(1))
+        assertEquals(normalStored, capRecipientCooldown(normalStored, deliveredAt, newSolo))
+
+        assertEquals(misconfigured, capRecipientCooldown(misconfigured, null, newSolo))
     }
 }
