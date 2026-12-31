@@ -54,6 +54,10 @@ internal class GiftDeliveryListener(
     private val plugin: JavaPlugin,
 ) : Listener {
     private val joined = mutableMapOf<UUID, Instant>()
+    private val deliveryFullNotified = mutableMapOf<UUID, Instant>()
+    private val returnFullNotified = mutableMapOf<UUID, Instant>()
+    private val fullInventoryNotifyCooldown = Duration.ofMinutes(10)
+    private val purpurIsAfk = runCatching { Player::class.java.getMethod("isAfk") }.getOrNull()
 
     fun updateSettings(settings: DeliverySettings) {
         this.settings = settings
@@ -71,17 +75,22 @@ internal class GiftDeliveryListener(
                 logger.log(Level.WARNING, "Не удалось записать вход игрока для статистики", exception)
             }
         }
-        if (expireWaiting(now)) returnGifts(player)
+        if (expireWaiting(now)) returnGifts(player, now, forceNotify = true)
     }
 
     @EventHandler
     fun onQuit(event: PlayerQuitEvent) {
-        joined.remove(event.player.uniqueId)
+        val id = event.player.uniqueId
+        joined.remove(id)
+        deliveryFullNotified.remove(id)
+        returnFullNotified.remove(id)
     }
 
     fun tick(players: Collection<Player>) {
         val now = Instant.now()
         val onlineIds = syncOnline(players, now)
+        deliveryFullNotified.keys.retainAll(onlineIds)
+        returnFullNotified.keys.retainAll(onlineIds)
 
         if (santa.running) {
             try {
@@ -95,15 +104,20 @@ internal class GiftDeliveryListener(
         if (!recoverOfflineTransfers(onlineIds)) return
 
         for (player in players) {
-            if (!returnGifts(player)) return
+            if (!returnGifts(player, now)) return
         }
 
         val playing = players.filter { activityBlocker(it, now, ignoreSession = false) == null }
         try {
-            santa.deliverNext(playing, Instant.now())?.let(::notifyDelivery)
+            val delivered = santa.deliverNext(playing, Instant.now())
+            delivered?.let {
+                deliveryFullNotified.remove(it.recipient.uniqueId)
+                notifyDelivery(it)
+            }
         } catch (exception: Exception) {
             logger.log(Level.SEVERE, "Не удалось завершить вручение подарка", exception)
         }
+        notifyBlockedByFullInventory(playing, now)
     }
 
     fun inspectPlayers(
@@ -215,10 +229,37 @@ internal class GiftDeliveryListener(
                 return "сессия ещё ${formatShortDuration(Duration.between(now, readyAt))}"
             }
         }
-        if (player.idleDuration > settings.maxIdle) {
+        val afkMethod = purpurIsAfk
+        if (afkMethod != null) {
+            if (runCatching { afkMethod.invoke(player) as? Boolean }.getOrNull() == true) {
+                return "AFK"
+            }
+        } else if (player.idleDuration > settings.maxIdle) {
             return "AFK ${formatShortDuration(player.idleDuration)}"
         }
         return null
+    }
+
+    private fun notifyBlockedByFullInventory(playing: Collection<Player>, now: Instant) {
+        val blocked = try {
+            santa.blockedByFullInventory(playing, now)
+        } catch (exception: Exception) {
+            logger.log(Level.WARNING, "Не удалось проверить игроков с полным инвентарём", exception)
+            return
+        }
+        val blockedIds = blocked.mapTo(mutableSetOf()) { it.uniqueId }
+        deliveryFullNotified.keys.retainAll(blockedIds)
+        for (player in blocked) {
+            val last = deliveryFullNotified[player.uniqueId]
+            if (last != null && now.isBefore(last.plus(fullInventoryNotifyCooldown))) continue
+            player.sendMessage(
+                Component.text(
+                    "Тайный Санта не смог передать тебе подарок — в инвентаре нет свободного места. Освободи один слот!",
+                    NamedTextColor.YELLOW,
+                ),
+            )
+            deliveryFullNotified[player.uniqueId] = now
+        }
     }
 
     private fun notifyDelivery(gift: GiftDelivery) {
@@ -267,9 +308,23 @@ internal class GiftDeliveryListener(
         false
     }
 
-    private fun returnGifts(player: Player): Boolean = try {
+    private fun returnGifts(player: Player, now: Instant, forceNotify: Boolean = false): Boolean = try {
         val count = santa.returnGifts(player)
         if (count > 0) player.sendMessage(Component.text("Возвращено подарков от Тайного Санты: $count."))
+        if (!santa.hasPendingReturns(player.uniqueId)) {
+            returnFullNotified.remove(player.uniqueId)
+        } else {
+            val last = returnFullNotified[player.uniqueId]
+            if (forceNotify || last == null || !now.isBefore(last.plus(fullInventoryNotifyCooldown))) {
+                player.sendMessage(
+                    Component.text(
+                        "Тайный Санта хочет вернуть тебе невыданный подарок, но в инвентаре нет свободного места. Освободи один слот — он вернётся сам.",
+                        NamedTextColor.YELLOW,
+                    ),
+                )
+                returnFullNotified[player.uniqueId] = now
+            }
+        }
         true
     } catch (exception: Exception) {
         logger.log(Level.SEVERE, "Не удалось вернуть подарки игроку ${player.name}", exception)

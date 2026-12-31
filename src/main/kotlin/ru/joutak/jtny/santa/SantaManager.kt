@@ -592,6 +592,27 @@ internal class SantaManager(
         return returned
     }
 
+    fun hasPendingReturns(player: UUID): Boolean =
+        state.gifts.values.any { it.status == GiftStatus.RETURN_PENDING && it.donor == player }
+
+    fun blockedByFullInventory(players: Collection<Player>, now: Instant): List<Player> {
+        refresh()
+        if (!running || players.isEmpty()) return emptyList()
+        val queued = state.gifts.values.filter { it.status == GiftStatus.QUEUED && returnReason(it, now) == null }
+        if (queued.isEmpty()) return emptyList()
+        val context = deliveryContext(players, queued, now)
+        val recipientCooldown = delivery.recipientCooldown(context.candidates.size + 1)
+        return players.filter { player ->
+            if (player.uniqueId in context.reserved || freeSlot(player) >= 0) return@filter false
+            val recent = context.recentPartners[player.uniqueId].orEmpty()
+            if (queued.none { it.donor != player.uniqueId && it.donor !in recent }) return@filter false
+            val last = context.received[player.uniqueId].orEmpty().maxByOrNull { checkNotNull(it.deliveredAt) }?.deliveredAt
+            val stored = context.coolingDownUntil[player.uniqueId]
+            val dynamic = last?.plus(recipientCooldown)?.takeIf { it.isAfter(now) }
+            stored == null && dynamic == null
+        }
+    }
+
     private fun returnReason(gift: Gift, now: Instant): ReturnReason? = when {
         gift.returnReason != null -> gift.returnReason
         !running -> ReturnReason.EVENT_STOPPED
