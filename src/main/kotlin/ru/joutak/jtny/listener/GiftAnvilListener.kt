@@ -42,7 +42,11 @@ internal class GiftAnvilListener(
 ) : Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     fun onAnvilPrepare(event: PrepareAnvilEvent) {
-        if (hasReceivedGift(event.view)) {
+        if (hasDirectReceivedGift(event.view)) {
+            event.result = null
+            return
+        }
+        if (santa.running && hasNestedReceivedGift(event.view)) {
             event.result = null
             return
         }
@@ -77,10 +81,18 @@ internal class GiftAnvilListener(
         if (event.slotType != SlotType.RESULT) return
         val view = event.view as? AnvilView ?: return
         val player = event.whoClicked as? Player ?: return
-        if (hasReceivedGift(view)) {
+        if (hasDirectReceivedGift(view)) {
             event.isCancelled = true
             view.topInventory.result = null
             player.sendMessage(Component.text("Подарочный носочек нельзя переименовать.", NamedTextColor.RED))
+            return
+        }
+        if (santa.running && hasNestedReceivedGift(view)) {
+            event.isCancelled = true
+            view.topInventory.result = null
+            player.sendMessage(
+                Component.text("Внутри лежит подарочный носочек — убери его, чтобы отправить подарок.", NamedTextColor.RED),
+            )
             return
         }
         val result = event.currentItem ?: return
@@ -220,15 +232,13 @@ internal class GiftAnvilListener(
                 display.transformation.rightRotation
             )
 
-            display.world.spawnParticle(
-                Particle.SNOWFLAKE,
-                display.location,
-                2,
-                0.45,
-                0.35,
-                0.45,
-                0.01,
-            )
+            val dLoc = display.location
+            repeat(2) {
+                val sx = dLoc.x + (Math.random() - 0.5) * 0.9
+                val sy = dLoc.y + 0.3 + Math.random() * 0.4
+                val sz = dLoc.z + (Math.random() - 0.5) * 0.9
+                display.world.spawnParticle(Particle.SNOWFLAKE, sx, sy, sz, 0, 0.02, -0.10, 0.01, 1.0)
+            }
 
             tick -= 2L
         }
@@ -254,9 +264,14 @@ internal class GiftAnvilListener(
         display.remove()
     }
 
-    private fun hasReceivedGift(view: AnvilView): Boolean {
+    private fun hasDirectReceivedGift(view: AnvilView): Boolean {
         val inventory = view.topInventory
         return listOfNotNull(inventory.firstItem, inventory.secondItem).any(santa::isReceivedGift)
+    }
+
+    private fun hasNestedReceivedGift(view: AnvilView): Boolean {
+        val inventory = view.topInventory
+        return listOfNotNull(inventory.firstItem, inventory.secondItem).any(santa::containsReceivedGift)
     }
 
     private fun giftBundle(view: AnvilView, result: ItemStack): ItemStack? {
@@ -267,7 +282,7 @@ internal class GiftAnvilListener(
         if (bundle.amount != 1 || result.type != bundle.type || result.amount != 1) return null
 
         val bundleMeta = bundle.itemMeta as? BundleMeta ?: return null
-        if (santa.isReceivedGift(bundle)) return null
+        if (santa.containsReceivedGift(bundle)) return null
         val resultMeta = result.itemMeta as? BundleMeta ?: return null
         val name = resultMeta.customName() ?: return null
         if (!bundleMeta.hasItems() || resultMeta.items != bundleMeta.items || name == bundleMeta.customName()) return null

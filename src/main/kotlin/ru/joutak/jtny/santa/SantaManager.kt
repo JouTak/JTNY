@@ -10,12 +10,14 @@ import org.bukkit.OfflinePlayer
 import org.bukkit.block.Block
 import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
+import org.bukkit.inventory.meta.BundleMeta
 import org.bukkit.persistence.PersistentDataType
 import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.ArrayDeque
 import java.util.UUID
 import kotlin.random.Random
 
@@ -262,6 +264,19 @@ internal class SantaManager(
         return meta.hasCustomModelData() && meta.customModelData in bundleModelIds
     }
 
+    fun containsReceivedGift(item: ItemStack): Boolean {
+        val pending = ArrayDeque<ItemStack>()
+        pending.add(item)
+        while (pending.isNotEmpty()) {
+            val current = pending.removeFirst()
+            if (current.isEmpty) continue
+            if (isReceivedGift(current)) return true
+            val meta = current.itemMeta as? BundleMeta ?: continue
+            if (meta.hasItems()) pending.addAll(meta.items)
+        }
+        return false
+    }
+
     fun setTree(first: TreeBlock, second: TreeBlock) {
         refresh()
         save(state.copy(tree = TreeRegion(first, second)))
@@ -296,7 +311,7 @@ internal class SantaManager(
     fun prepareGift(player: Player, bundle: ItemStack): GiftReservation {
         refresh()
         check(running) { "Тайный Санта остановлен" }
-        require(!isReceivedGift(bundle)) { "Полученный подарок нельзя отправить повторно" }
+        require(!containsReceivedGift(bundle)) { "Полученный подарок нельзя отправить повторно" }
         recoverTransfer(player)
         val now = Instant.now()
         val gift = Gift(
