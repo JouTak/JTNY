@@ -311,23 +311,32 @@ internal class SantaManager(
         }
 
         val next = state.nextDeliveryAt
-        if (!skipWait && next != null && now.isBefore(next)) return null
-
         val context = deliveryContext(players, queued, now)
         val eligible = context.candidates.filter { candidate ->
             cooldownUntil(candidate.player.uniqueId, candidate.lastDelivery, context, now) == null
         }
         if (eligible.isEmpty()) return null
-        if (!skipWait && next == null) {
-            save(state.copy(nextDeliveryAt = now.plus(delivery.minGap)))
-            return null
+
+        val eligibleGifts = eligible.asSequence().flatMap { it.gifts.asSequence() }.map { it.id }.toSet().size
+        if (!skipWait) {
+            if (next == null) {
+                save(state.copy(nextDeliveryAt = now.plus(delivery.minGap)))
+                return null
+            }
+            val currentGap = delivery.gap(eligibleGifts, context.candidates.size)
+            val lastDelivered = state.gifts.values.asSequence()
+                .filter { it.status == GiftStatus.DELIVERED }
+                .mapNotNull { it.deliveredAt }
+                .maxOrNull()
+            val effectiveNext = if (lastDelivered != null) minOf(next, lastDelivered.plus(currentGap)) else next
+            if (now.isBefore(effectiveNext)) return null
         }
 
         val fewestReceived = eligible.minOf { it.received }
         val candidate = eligible.filter { it.received == fewestReceived }.random()
         val gift = pickGiftForDelivery(candidate.gifts)
-        val remaining = eligible.asSequence().flatMap { it.gifts.asSequence() }.map { it.id }.toSet().size - 1
-        val nextDelivery = now.plus(delivery.gap(remaining))
+        val remaining = eligibleGifts - 1
+        val nextDelivery = if (remaining > 0) now.plus(delivery.gap(remaining, context.candidates.size)) else null
         val handed = handOver(
             candidate.player,
             candidate.slot,
@@ -439,7 +448,7 @@ internal class SantaManager(
                     recipient = target.uniqueId,
                     recipientEligibleAt = now.plus(cooldown),
                 ),
-                if (remaining > 0) now.plus(delivery.gap(remaining)) else null,
+                if (remaining > 0) now.plus(delivery.gap(remaining, players.size)) else null,
             )
             val completed = handed.gift
             return ForceDeliveryResult.Delivered(
@@ -486,7 +495,7 @@ internal class SantaManager(
                 recipient = candidate.player.uniqueId,
                 recipientEligibleAt = now.plus(cooldown),
             ),
-            if (remaining > 0) now.plus(delivery.gap(remaining)) else null,
+            if (remaining > 0) now.plus(delivery.gap(remaining, readyPlayers.size)) else null,
         )
         val completed = handed.gift
         return ForceDeliveryResult.Delivered(
@@ -549,7 +558,7 @@ internal class SantaManager(
         for (gift in state.gifts.values) {
             val recipient = gift.recipient ?: continue
             val eligibleAt = gift.recipientEligibleAt ?: continue
-            if (gift.status != GiftStatus.DELIVERED && gift.status != GiftStatus.BLOCKED) continue
+            if (gift.status != GiftStatus.BLOCKED) continue
             val effective = capRecipientCooldown(eligibleAt, gift.deliveredAt ?: gift.transferAt, delivery.soloCooldown)
             if (effective.isAfter(now)) {
                 coolingDownUntil.merge(recipient, effective) { current, added -> if (added.isAfter(current)) added else current }
@@ -648,6 +657,8 @@ internal class SantaManager(
                 check(!it.isEmpty)
                 if (gift.status == GiftStatus.DELIVERING) {
                     valuedBundles.getOrPut(gift.id) { values.quantities(it) }
+                }
+                if ((gift.status == GiftStatus.DELIVERING || gift.status == GiftStatus.RETURNING) && !isReceivedGift(it)) {
                     val donorName = Bukkit.getPlayer(gift.donor)?.name
                         ?: Bukkit.getOfflinePlayer(gift.donor).name
                         ?: gift.donor.toString().take(8)
