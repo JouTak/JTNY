@@ -33,18 +33,27 @@ internal class GiftTreeListener(
         event.setUseItemInHand(Event.Result.DENY)
         if (event.hand != EquipmentSlot.HAND) return
 
-        val rank = santa.rank(event.player.uniqueId)
-        val message = if (rank == null) {
-            Component.text("У тебя пока нет очков.", NamedTextColor.GOLD)
-        } else {
-            val lines = buildList {
+        val stats = santa.playerStats(event.player.uniqueId)
+        val rank = stats.rank
+        val lines = buildList {
+            if (rank == null) {
+                add(Component.text("У тебя пока нет очков.", NamedTextColor.GOLD))
+            } else {
                 add(Component.text("Место в рейтинге #${rank.place} · ${rank.points} оч.", NamedTextColor.GOLD))
                 if (rank.bonusPoints > 0) {
                     add(Component.text("Из них +${rank.bonusPoints} оч. бонусом за подарки в разные дни", NamedTextColor.GRAY))
                 }
             }
-            Component.join(JoinConfiguration.newlines(), lines)
+            if (stats.deliveredCount > 0 || stats.queuedCount > 0 || stats.returnPendingCount > 0) {
+                val summary = buildString {
+                    append("Подарено: ${stats.deliveredCount} · В очереди: ${stats.queuedCount}")
+                    if (stats.returnPendingCount > 0) {
+                        append(" · К возврату: ${stats.returnPendingCount}")
+                    }
+                }
+                add(Component.text(summary, NamedTextColor.GRAY))
+            }
         }
-        event.player.sendMessage(message)
+        event.player.sendMessage(Component.join(JoinConfiguration.newlines(), lines))
     }
 }

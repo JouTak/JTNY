@@ -38,6 +38,12 @@ internal data class GiftDelivery(
     val bundleType: Material = Material.BUNDLE,
 )
 internal data class GiftRank(val place: Int, val points: Long, val bonusPoints: Long = 0)
+internal data class PlayerSantaStats(
+    val rank: GiftRank?,
+    val deliveredCount: Int,
+    val queuedCount: Int,
+    val returnPendingCount: Int = 0,
+)
 internal data class LeaderboardEntry(val donor: UUID, val place: Int, val points: Long, val deliveredCount: Int)
 internal data class PlayerDeliveryStatus(val player: Player, val eligibleGifts: Int, val blocker: DeliveryBlocker?)
 
@@ -273,6 +279,14 @@ internal class SantaManager(
             .filter { it.donor == player }
             .sumOf { it.dailyBonus }
         return GiftRank(1 + scores.values.count { it > points }, points, bonusPoints)
+    }
+
+    fun playerStats(player: UUID): PlayerSantaStats {
+        val own = state.gifts.values.filter { it.donor == player }
+        val deliveredCount = own.count { it.status == GiftStatus.DELIVERED }
+        val queuedCount = own.count { it.status == GiftStatus.QUEUED || it.status == GiftStatus.DELIVERING }
+        val returnPendingCount = own.count { it.status == GiftStatus.RETURN_PENDING || it.status == GiftStatus.RETURNING }
+        return PlayerSantaStats(rank(player), deliveredCount, queuedCount, returnPendingCount)
     }
 
     fun prepareGift(player: Player, bundle: ItemStack): GiftReservation {
