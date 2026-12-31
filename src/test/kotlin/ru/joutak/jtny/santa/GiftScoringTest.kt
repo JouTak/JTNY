@@ -259,4 +259,37 @@ class GiftScoringTest {
 
         assertEquals(misconfigured, capRecipientCooldown(misconfigured, null, newSolo))
     }
+
+    @Test
+    fun deliveryGapScalesWithQueueAndOnlineWithoutStallingLastGift() {
+        val settings = DeliverySettings(
+            minSession = Duration.ofMinutes(3),
+            maxIdle = Duration.ofMinutes(3),
+            minGap = Duration.ofMinutes(1),
+            maxGap = Duration.ofMinutes(10),
+            spread = Duration.ofHours(4),
+            soloCooldown = Duration.ofMinutes(180),
+            minRecipientCooldown = Duration.ofMinutes(30),
+        )
+
+        // Last gift in queue slows down to maxGap (10m), never stalls forever
+        assertEquals(Duration.ofMinutes(10), settings.gap(eligibleGifts = 1, compatiblePlayers = 1))
+        assertEquals(Duration.ofMinutes(10), settings.gap(eligibleGifts = 1, compatiblePlayers = 15))
+
+        // Large queue accelerates strongly when online grows from 1 -> 2 -> 6 -> 15
+        val gapSolo33 = settings.gap(eligibleGifts = 33, compatiblePlayers = 1)
+        val gapPair33 = settings.gap(eligibleGifts = 33, compatiblePlayers = 2)
+        val gapCrowd33 = settings.gap(eligibleGifts = 33, compatiblePlayers = 15)
+        assertTrue(gapPair33 < gapSolo33, "2 players ($gapPair33) should pace faster than 1 ($gapSolo33)")
+        assertTrue(gapCrowd33 < gapPair33, "15 players ($gapCrowd33) should pace faster than 2 ($gapPair33)")
+        assertTrue(gapCrowd33 <= Duration.ofSeconds(90), "33 gifts with 15 online should deliver roughly every ~1.2m, got $gapCrowd33")
+
+        // Small queue with big online stays calm near maxGap instead of draining instantly
+        assertEquals(Duration.ofMinutes(10), settings.gap(eligibleGifts = 3, compatiblePlayers = 15))
+
+        // Personal cooldown still prevents 2 players from draining dozens of gifts per hour
+        assertEquals(Duration.ofMinutes(180), settings.recipientCooldown(1))
+        assertEquals(Duration.ofMinutes(90), settings.recipientCooldown(2))
+        assertEquals(Duration.ofMinutes(30), settings.recipientCooldown(15))
+    }
 }
