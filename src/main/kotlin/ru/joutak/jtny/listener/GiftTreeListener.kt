@@ -24,6 +24,7 @@ internal class GiftTreeListener(
 
     @EventHandler(priority = EventPriority.HIGHEST)
     fun onTreeClick(event: PlayerInteractEvent) {
+        if (!santa.running) return
         if (event.action != Action.RIGHT_CLICK_BLOCK || event.player.gameMode == GameMode.SPECTATOR || event.player.isDead) return
         val block = event.clickedBlock ?: return
         if (!santa.isTree(block) || (treeBlocks.isNotEmpty() && block.type !in treeBlocks)) return
