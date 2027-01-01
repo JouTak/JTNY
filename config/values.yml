@@ -3,6 +3,9 @@ common-cap: 99
 player-heads:
   points-per-owner: 7
   max-points: 21
+written-books:
+  max-pages: 12
+  min-page-chars: 20
 bulk:
   full-points: 11
   divisor: 4

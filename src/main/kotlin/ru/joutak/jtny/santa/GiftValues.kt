@@ -3,12 +3,14 @@ package ru.joutak.jtny.santa
 import io.papermc.paper.datacomponent.DataComponentTypes
 import io.papermc.paper.registry.RegistryAccess
 import io.papermc.paper.registry.RegistryKey
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.configuration.ConfigurationSection
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.meta.ArmorMeta
+import org.bukkit.inventory.meta.BookMeta
 import org.bukkit.inventory.meta.BundleMeta
 import org.bukkit.inventory.meta.EnchantmentStorageMeta
 import org.bukkit.inventory.meta.PotionMeta
@@ -20,6 +22,17 @@ import java.util.UUID
 private const val POTION_BUNDLE_MULTIPLIER = 128L
 private const val TIPPED_ARROW_MULTIPLIER = 1L
 
+internal fun writtenBookPageMultiplier(pages: List<String>, maxPages: Int, minPageChars: Int): Long {
+    if (maxPages <= 1) return 1L
+    val uniqueContentPages = pages.asSequence()
+        .map { it.filterNot(Char::isWhitespace).lowercase() }
+        .filter { it.length >= minPageChars }
+        .distinct()
+        .take(maxPages)
+        .count()
+    return uniqueContentPages.coerceIn(1, maxPages).toLong()
+}
+
 internal class GiftValues(config: ConfigurationSection) {
     private data class ItemValue(val family: String, val units: Long)
     private data class EnchantBonus(val level: Int, val multiplier: Long, val book: ItemValue?)
@@ -27,6 +40,12 @@ internal class GiftValues(config: ConfigurationSection) {
     val version: Int = config.getInt("version").also { require(it > 0) { "Не указана версия каталога" } }
     private val headOwnerPoints = config.getLong("player-heads.points-per-owner").also {
         require(it >= 0) { "Некорректная оценка головы игрока" }
+    }
+    private val writtenBookMaxPages = config.getInt("written-books.max-pages", 1).also {
+        require(it >= 1) { "Некорректный лимит страниц книги" }
+    }
+    private val writtenBookMinPageChars = config.getInt("written-books.min-page-chars", 20).also {
+        require(it >= 0) { "Некорректная минимальная длина страницы книги" }
     }
     private val knownHeadOwners = mutableSetOf<UUID>()
     private val fallback = curve(checkNotNull(config.getConfigurationSection("default")))
@@ -151,6 +170,11 @@ internal class GiftValues(config: ConfigurationSection) {
             val multiplier = when {
                 book != null -> 1L
                 potion != null -> if (item.type == Material.TIPPED_ARROW) TIPPED_ARROW_MULTIPLIER else POTION_BUNDLE_MULTIPLIER
+                item.type == Material.WRITTEN_BOOK && meta is BookMeta && writtenBookMaxPages > 1 -> {
+                    val plain = PlainTextComponentSerializer.plainText()
+                    val pages = meta.pages().map(plain::serialize)
+                    writtenBookPageMultiplier(pages, writtenBookMaxPages, writtenBookMinPageChars)
+                }
                 else -> enchants.mapNotNull { (enchantment, level) ->
                     bonuses[enchantment.key.toString()]?.takeIf { level >= it.level }?.multiplier
                 }.maxOrNull() ?: 1L

@@ -300,4 +300,25 @@ class GiftScoringTest {
             assertEquals(n in expected, isDeliveryMilestone(n), "Milestone mismatch for count=$n")
         }
     }
+
+    @Test
+    fun writtenBookPageMultiplierCountsUniqueContentPagesUpToCap() {
+        assertEquals(1L, writtenBookPageMultiplier(emptyList(), maxPages = 12, minPageChars = 20))
+        assertEquals(1L, writtenBookPageMultiplier(listOf("   ", "short", "a b c d e f g h"), maxPages = 12, minPageChars = 20))
+        assertEquals(
+            1L,
+            writtenBookPageMultiplier(
+                listOf(
+                    "Same repeated text across every single page!",
+                    "same repeated text across every single page!",
+                    "  SAME REPEATED TEXT ACROSS EVERY SINGLE PAGE!  ",
+                ),
+                maxPages = 12,
+                minPageChars = 20,
+            ),
+        )
+        val distinctPages = (1..20).map { idx -> "Unique story chapter number $idx with enough text." }
+        assertEquals(12L, writtenBookPageMultiplier(distinctPages, maxPages = 12, minPageChars = 20))
+        assertEquals(1L, writtenBookPageMultiplier(distinctPages, maxPages = 1, minPageChars = 20))
+    }
 }
