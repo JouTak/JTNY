@@ -75,6 +75,18 @@ internal class GiftValues(config: ConfigurationSection) {
             }
         }
     }
+    private val trimMaterialRegistry = RegistryAccess.registryAccess().getRegistry(RegistryKey.TRIM_MATERIAL)
+    private val trimMaterials = buildMap {
+        for (family in curves.keys) {
+            val materials = families.getConfigurationSection("$family.trim-materials") ?: continue
+            for (name in materials.getKeys(false)) {
+                val key = NamespacedKey.fromString(name)
+                require(key != null && trimMaterialRegistry.get(key) != null) { "Неизвестный материал узора в каталоге: $name" }
+                val units = materials.getLong(name)
+                require(units > 0 && put(key, ItemValue(family, units)) == null) { "Некорректная запись материала узора: $name" }
+            }
+        }
+    }
     private val potions = buildMap {
         val types = PotionType.entries.associateBy { it.key }
         for (family in curves.keys) {
@@ -147,11 +159,16 @@ internal class GiftValues(config: ConfigurationSection) {
             val units = Math.multiplyExact(Math.multiplyExact(value.units, amount), multiplier)
             quantities.merge(value.family, units) { current, added -> Math.addExact(current, added) }
 
-            val pattern = (meta as? ArmorMeta)?.trim?.pattern
-            val trim = pattern?.let(trimRegistry::getKey)?.let(trims::get)
+            val armorTrim = (meta as? ArmorMeta)?.trim
+            val trim = armorTrim?.pattern?.let(trimRegistry::getKey)?.let(trims::get)
             if (trim != null) {
                 val trimUnits = Math.multiplyExact(trim.units, amount)
                 quantities.merge(trim.family, trimUnits) { current, added -> Math.addExact(current, added) }
+            }
+            val trimMaterial = armorTrim?.material?.let(trimMaterialRegistry::getKey)?.let(trimMaterials::get)
+            if (trimMaterial != null) {
+                val trimMaterialUnits = Math.multiplyExact(trimMaterial.units, amount)
+                quantities.merge(trimMaterial.family, trimMaterialUnits) { current, added -> Math.addExact(current, added) }
             }
         }
         return quantities

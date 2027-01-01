@@ -32,6 +32,8 @@ families:
       FEATHER: 1
     trims:
       'minecraft:sentry': 11
+    trim-materials:
+      'minecraft:diamond': 5
     potions:
       'minecraft:night_vision': 2
 enchantments:
