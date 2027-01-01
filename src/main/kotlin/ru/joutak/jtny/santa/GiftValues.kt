@@ -3,12 +3,14 @@ package ru.joutak.jtny.santa
 import io.papermc.paper.datacomponent.DataComponentTypes
 import io.papermc.paper.registry.RegistryAccess
 import io.papermc.paper.registry.RegistryKey
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.configuration.ConfigurationSection
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.meta.ArmorMeta
+import org.bukkit.inventory.meta.BookMeta
 import org.bukkit.inventory.meta.BundleMeta
 import org.bukkit.inventory.meta.EnchantmentStorageMeta
 import org.bukkit.inventory.meta.PotionMeta
@@ -20,6 +22,17 @@ import java.util.UUID
 private const val POTION_BUNDLE_MULTIPLIER = 128L
 private const val TIPPED_ARROW_MULTIPLIER = 1L
 
+internal fun writtenBookPageMultiplier(pages: List<String>, maxPages: Int, minPageChars: Int): Long {
+    if (maxPages <= 1) return 1L
+    val uniqueContentPages = pages.asSequence()
+        .map { it.filterNot(Char::isWhitespace).lowercase() }
+        .filter { it.length >= minPageChars }
+        .distinct()
+        .take(maxPages)
+        .count()
+    return uniqueContentPages.coerceIn(1, maxPages).toLong()
+}
+
 internal class GiftValues(config: ConfigurationSection) {
     private data class ItemValue(val family: String, val units: Long)
     private data class EnchantBonus(val level: Int, val multiplier: Long, val book: ItemValue?)
@@ -27,6 +40,12 @@ internal class GiftValues(config: ConfigurationSection) {
     val version: Int = config.getInt("version").also { require(it > 0) { "Не указана версия каталога" } }
     private val headOwnerPoints = config.getLong("player-heads.points-per-owner").also {
         require(it >= 0) { "Некорректная оценка головы игрока" }
+    }
+    private val writtenBookMaxPages = config.getInt("written-books.max-pages", 1).also {
+        require(it >= 1) { "Некорректный лимит страниц книги" }
+    }
+    private val writtenBookMinPageChars = config.getInt("written-books.min-page-chars", 20).also {
+        require(it >= 0) { "Некорректная минимальная длина страницы книги" }
     }
     private val knownHeadOwners = mutableSetOf<UUID>()
     private val fallback = curve(checkNotNull(config.getConfigurationSection("default")))
@@ -72,6 +91,18 @@ internal class GiftValues(config: ConfigurationSection) {
                 require(key != null && trimRegistry.get(key) != null) { "Неизвестный узор в каталоге: $name" }
                 val units = patterns.getLong(name)
                 require(units > 0 && put(key, ItemValue(family, units)) == null) { "Некорректная запись узора: $name" }
+            }
+        }
+    }
+    private val trimMaterialRegistry = RegistryAccess.registryAccess().getRegistry(RegistryKey.TRIM_MATERIAL)
+    private val trimMaterials = buildMap {
+        for (family in curves.keys) {
+            val materials = families.getConfigurationSection("$family.trim-materials") ?: continue
+            for (name in materials.getKeys(false)) {
+                val key = NamespacedKey.fromString(name)
+                require(key != null && trimMaterialRegistry.get(key) != null) { "Неизвестный материал узора в каталоге: $name" }
+                val units = materials.getLong(name)
+                require(units > 0 && put(key, ItemValue(family, units)) == null) { "Некорректная запись материала узора: $name" }
             }
         }
     }
@@ -139,6 +170,11 @@ internal class GiftValues(config: ConfigurationSection) {
             val multiplier = when {
                 book != null -> 1L
                 potion != null -> if (item.type == Material.TIPPED_ARROW) TIPPED_ARROW_MULTIPLIER else POTION_BUNDLE_MULTIPLIER
+                item.type == Material.WRITTEN_BOOK && meta is BookMeta && writtenBookMaxPages > 1 -> {
+                    val plain = PlainTextComponentSerializer.plainText()
+                    val pages = meta.pages().map(plain::serialize)
+                    writtenBookPageMultiplier(pages, writtenBookMaxPages, writtenBookMinPageChars)
+                }
                 else -> enchants.mapNotNull { (enchantment, level) ->
                     bonuses[enchantment.key.toString()]?.takeIf { level >= it.level }?.multiplier
                 }.maxOrNull() ?: 1L
@@ -147,11 +183,16 @@ internal class GiftValues(config: ConfigurationSection) {
             val units = Math.multiplyExact(Math.multiplyExact(value.units, amount), multiplier)
             quantities.merge(value.family, units) { current, added -> Math.addExact(current, added) }
 
-            val pattern = (meta as? ArmorMeta)?.trim?.pattern
-            val trim = pattern?.let(trimRegistry::getKey)?.let(trims::get)
+            val armorTrim = (meta as? ArmorMeta)?.trim
+            val trim = armorTrim?.pattern?.let(trimRegistry::getKey)?.let(trims::get)
             if (trim != null) {
                 val trimUnits = Math.multiplyExact(trim.units, amount)
                 quantities.merge(trim.family, trimUnits) { current, added -> Math.addExact(current, added) }
+            }
+            val trimMaterial = armorTrim?.material?.let(trimMaterialRegistry::getKey)?.let(trimMaterials::get)
+            if (trimMaterial != null) {
+                val trimMaterialUnits = Math.multiplyExact(trimMaterial.units, amount)
+                quantities.merge(trimMaterial.family, trimMaterialUnits) { current, added -> Math.addExact(current, added) }
             }
         }
         return quantities
